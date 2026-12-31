@@ -169,18 +169,25 @@ export async function sendRequest(r: NewRequest): Promise<{ id: string; failed: 
     docSha256: await sha256Hex(r.pdf),
     recipients: r.people.map((p) => ({ name: p.name, email: p.email, role: p.role, position: p.position, ...(p.role === "signer" && p.accessCode?.trim() ? { accessCode: p.accessCode.trim() } : {}) })),
   });
-  // Kept before anything else: without it nobody (not even we) can open the files.
-  await keepKey(created.id, key);
-  // The server answers in the order it was given.
-  const idOf = new Map(r.people.map((p, i) => [p.local, created.recipients[i]?.id ?? ""]));
-  const fields: FieldsFile = {
-    v: 1,
-    fields: r.fields.map((f): Field => ({ id: f.local, recipient: idOf.get(f.person) ?? "", kind: f.kind, page: f.page, rect: f.rect, required: f.required, ...(f.label ? { label: f.label } : {}) })),
-  };
-  const links: LinksFile = { v: 1, owner: created.ownerToken, recipients: Object.fromEntries(created.recipients.map((x) => [x.id, x.token])) };
-  await upload(`/v1/envelopes/${created.id}/files/document`, await seal(key, r.pdf));
-  await upload(`/v1/envelopes/${created.id}/files/fields`, await sealJson(key, fields));
-  await upload(`/v1/envelopes/${created.id}/files/links`, await sealJson(key, links));
+  try {
+    // Kept before anything else: without it nobody (not even we) can open the files.
+    await keepKey(created.id, key);
+    // The server answers in the order it was given.
+    const idOf = new Map(r.people.map((p, i) => [p.local, created.recipients[i]?.id ?? ""]));
+    const fields: FieldsFile = {
+      v: 1,
+      fields: r.fields.map((f): Field => ({ id: f.local, recipient: idOf.get(f.person) ?? "", kind: f.kind, page: f.page, rect: f.rect, required: f.required, ...(f.label ? { label: f.label } : {}) })),
+    };
+    const links: LinksFile = { v: 1, owner: created.ownerToken, recipients: Object.fromEntries(created.recipients.map((x) => [x.id, x.token])) };
+    await upload(`/v1/envelopes/${created.id}/files/document`, await seal(key, r.pdf));
+    await upload(`/v1/envelopes/${created.id}/files/fields`, await sealJson(key, fields));
+    await upload(`/v1/envelopes/${created.id}/files/links`, await sealJson(key, links));
+  } catch (e) {
+    // Nobody was told yet: don't leave a half-made request on the server. If that
+    // fails too (offline), it stays a draft there, which nobody can open.
+    await deleteRequest(created.id).catch(() => undefined);
+    throw e;
+  }
   const first = dueNow(created.recipients.map((x) => ({ ...x, status: "waiting" })), r.sequential);
   const tokenOf = new Map(created.recipients.map((x) => [x.id, x.token]));
   const sent = await call<{ notified: string[]; failed: string[] }>("POST", `/v1/envelopes/${created.id}/send`, {

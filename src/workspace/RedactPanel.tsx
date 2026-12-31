@@ -66,7 +66,13 @@ export function RedactPanel({ doc }: { doc: OpenDoc }) {
       <button className={tool === "redact" ? "redact-mark on" : "redact-mark"} onClick={() => setOwnTool("redact")}>
         {tool === "redact" ? "Drawing areas: drag on the page" : "Mark an area by hand"}
       </button>
-      <div className="redact-find">
+      <form
+        className="redact-find"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void find();
+        }}
+      >
         <input value={query} placeholder="Words to find and black out" aria-label="Words to redact" onChange={(e) => setQuery(e.target.value)} />
         {KINDS.map((k) => (
           <label key={k.id} className="check-row">
@@ -74,10 +80,11 @@ export function RedactPanel({ doc }: { doc: OpenDoc }) {
             <span>{k.label}</span>
           </label>
         ))}
-        <button disabled={!!busy || (!query.trim() && !kinds.length)} onClick={() => void find()}>
+        <button type="submit" disabled={!!busy || (!query.trim() && !kinds.length)}>
           Find and mark
         </button>
-      </div>
+        <p className="muted small">Words that run over two lines, turned text and text inside pictures aren't found: mark those by hand.</p>
+      </form>
       <div className="redact-list">
         {!boxes.length && <p className="side-note">Nothing marked yet.</p>}
         {boxes.map((b) => (

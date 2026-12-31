@@ -22,6 +22,8 @@ function pdfjsAssets(): Plugin {
       for (const dir of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
         if (existsSync(`${from}/${dir}`)) cpSync(`${from}/${dir}`, `${to}/${dir}`, { recursive: true });
       }
+      // The icons of sticky notes and attachments.
+      cpSync(`${from}/web/images`, `${to}/images`, { recursive: true });
     },
   };
 }

@@ -69,7 +69,8 @@ export function SettingsPage() {
             Download updates automatically
             <span className="muted small block">
               Checks GitHub once a day, downloads new versions in the background (signature-checked) and asks you to restart.
-              That is the only time DeskFolio goes online; your PDFs never leave this computer.
+              DeskFolio otherwise goes online only for things you ask for: signature requests, your DeskLab account, trusted
+              timestamps and extra text-reading languages. Everything else happens on this computer.
             </span>
           </span>
         </label>

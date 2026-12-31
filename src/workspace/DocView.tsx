@@ -20,7 +20,7 @@ export function DocView({ doc }: { doc: OpenDoc }) {
   // page, zoom and tool carry over.
   useEffect(() => {
     if (!container.current || !inner.current) return;
-    return mountViewer(container.current, inner.current, doc.id, doc.pdf);
+    return mountViewer(container.current, inner.current, doc);
   }, [doc.id, doc.pdf]);
 
   const cls = ["docview"];

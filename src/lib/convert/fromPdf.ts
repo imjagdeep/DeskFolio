@@ -22,7 +22,8 @@ export async function readPage(pdf: PDFDocumentProxy, pageNo: number): Promise<P
   const page = await pdf.getPage(pageNo);
   const viewport = page.getViewport({ scale: 1 });
   const content = await page.getTextContent();
-  const bits: TextBit[] = [];
+  // Text by the way it runs: 0 = across, 1 = down, 2 = upside down, 3 = up.
+  const ways: { bits: TextBit[]; chars: number }[] = [0, 1, 2, 3].map(() => ({ bits: [], chars: 0 }));
   for (const item of content.items) {
     if (!("str" in item)) continue;
     const it = item as TextItem;
@@ -30,12 +31,20 @@ export async function readPage(pdf: PDFDocumentProxy, pageNo: number): Promise<P
     // Position in the (rotated) page as it is shown, y from the top.
     const m = Util.transform(viewport.transform, it.transform) as number[];
     const size = Math.hypot(m[2], m[3]);
-    // Skip sideways text (stamps, margins): it would scramble the lines.
-    if (Math.abs(m[1]) > size * 0.2 || size <= 0) continue;
-    bits.push({ str: it.str, x: m[4], top: m[5], width: it.width, size });
+    if (size <= 0) continue;
+    const turn = Math.atan2(m[1], m[0]) / (Math.PI / 2);
+    const way = Math.round(turn);
+    if (Math.abs(turn - way) > 0.13) continue; // slanted: a stamp or watermark
+    const w = ((way % 4) + 4) % 4;
+    // Where it is when the page is turned so that this text runs across.
+    const [x, top] = [[m[4], m[5]], [m[5], -m[4]], [-m[4], -m[5]], [-m[5], m[4]]][w];
+    ways[w].bits.push({ str: it.str, x, top, width: it.width, size });
+    ways[w].chars += it.str.trim().length;
   }
+  // The way most of the text runs (a page can be scanned or turned on its
+  // side); the rest (margins, stamps) would scramble the lines.
+  const { bits, chars } = ways.reduce((best, x) => (x.chars > best.chars ? x : best));
   const blocks = toBlocks(toLines(bits));
-  const chars = bits.reduce((n, b) => n + b.str.trim().length, 0);
   return { blocks, chars, width: viewport.width, height: viewport.height };
 }
 

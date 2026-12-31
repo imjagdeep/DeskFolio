@@ -1,12 +1,13 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
-import { PageHeader } from "../components/Common";
+import { PageHeader, useFileDrop } from "../components/Common";
 import { api } from "../lib/api";
 import { pageImage, toDocx, toText, toXlsx } from "../lib/convert/fromPdf";
-import { loadWithPassword, openPath, pickPdfs, pickSavePath, saveBytes, useDoc } from "../lib/doc";
+import { loadWithPassword, openPath, pickPdfs, pickSavePath, saveBytes, useDoc, writeNew } from "../lib/doc";
 import { fileName, humanSize, parentDir, plural, siblingPath } from "../lib/format";
 import { imagesToPdf, parseRanges, type ImageInput, type PageSizeChoice } from "../lib/pdf/ops";
 import { closePdf, type PDFDocumentProxy } from "../lib/pdfjs";
+import { asPdfImage } from "../lib/picture";
 import { toast, toastError } from "../lib/store";
 
 type Target = "word" | "excel" | "text" | "images" | "fromImages" | "fromOffice";
@@ -30,22 +31,7 @@ interface Source {
 
 const IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 
-/** PNG/JPEG pass through; other image types are redrawn as PNG. */
-async function asPdfImage(path: string): Promise<ImageInput> {
-  const bytes = await api.readFile(path);
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  if (ext === "png") return { bytes, type: "image/png" };
-  if (ext === "jpg" || ext === "jpeg") return { bytes, type: "image/jpeg" };
-  const bmp = await createImageBitmap(new Blob([bytes as BlobPart]));
-  const canvas = document.createElement("canvas");
-  canvas.width = bmp.width;
-  canvas.height = bmp.height;
-  canvas.getContext("2d")?.drawImage(bmp, 0, 0);
-  bmp.close();
-  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"));
-  if (!blob) throw new Error(`${fileName(path)} couldn't be read as a picture.`);
-  return { bytes: new Uint8Array(await blob.arrayBuffer()), type: "image/png" };
-}
+const OFFICE_EXT = ["docx", "doc", "rtf", "odt", "xlsx", "xls", "csv", "ods", "pptx", "ppt", "odp"];
 
 export function Convert() {
   const doc = useDoc();
@@ -64,6 +50,7 @@ export function Convert() {
   const [converters, setConverters] = useState<{ office: string[]; libreoffice: string | null } | null>(null);
 
   const src: Source | null = picked ?? (doc ? { path: doc.path, name: doc.name, pdf: doc.pdf, own: false } : null);
+  const hasConverter = !!converters && (converters.office.length > 0 || !!converters.libreoffice);
   const fromPdf = TARGETS.find((t) => t.id === target)?.group === "from";
 
   // A PDF chosen here is closed when replaced or when leaving the page.
@@ -82,10 +69,9 @@ export function Convert() {
       .catch(() => setConverters({ office: [], libreoffice: null }));
   }, [target, converters]);
 
-  const choosePdf = async () => {
+  const choosePdf = () => pickPdfs(false, "PDF to convert").then(([path]) => (path ? loadPicked(path) : undefined)).catch(toastError);
+  const loadPicked = async (path: string) => {
     try {
-      const [path] = await pickPdfs(false, "PDF to convert");
-      if (!path) return;
       const loaded = await loadWithPassword(await api.readFile(path), fileName(path));
       if (!loaded) return;
       setPicked({ path, name: fileName(path), pdf: loaded.pdf, own: true });
@@ -138,8 +124,8 @@ export function Convert() {
         for (let i = 0; i < pages.length; i++) {
           const { bytes } = await pageImage(src.pdf, pages[i] + 1, dpi, imgType);
           const path = `${folder}${sep}${stem} - page ${pages[i] + 1}.${ext}`;
-          await api.writeFile(path, bytes);
-          if (!first) first = path;
+          const saved = await writeNew(path, bytes);
+          if (!first) first = saved;
           onProgress(i + 1, pages.length);
         }
         toast(`Saved ${plural(pages.length, "picture")}.`);
@@ -147,11 +133,12 @@ export function Convert() {
       }
     });
 
+  const putImages = (list: string[]) => setImages((cur) => [...cur, ...list.filter((p) => !cur.includes(p))]);
   const addImages = async () => {
     try {
       const r = await open({ multiple: true, title: "Pictures to put in a PDF", filters: [{ name: "Images", extensions: IMAGE_EXT }] });
       const list = Array.isArray(r) ? r : typeof r === "string" ? [r] : [];
-      if (list.length) setImages((cur) => [...cur, ...list.filter((p) => !cur.includes(p))]);
+      putImages(list);
     } catch (e) {
       toastError(e);
     }
@@ -161,7 +148,7 @@ export function Convert() {
     run(async () => {
       const inputs: ImageInput[] = [];
       for (let i = 0; i < images.length; i++) {
-        inputs.push(await asPdfImage(images[i]));
+        inputs.push(await asPdfImage(await api.readFile(images[i]), fileName(images[i])));
         onProgress(i + 1, images.length);
       }
       const bytes = await imagesToPdf(inputs, pageSize);
@@ -169,11 +156,11 @@ export function Convert() {
       if (saved) await openPath(saved);
     });
 
-  const fromOffice = () =>
+  const fromOffice = (dropped?: string) =>
     run(async () => {
-      const r = await open({
+      const r = dropped ?? await open({
         title: "Office file to turn into a PDF",
-        filters: [{ name: "Office documents", extensions: ["docx", "doc", "rtf", "odt", "xlsx", "xls", "csv", "ods", "pptx", "ppt", "odp"] }],
+        filters: [{ name: "Office documents", extensions: OFFICE_EXT }],
       });
       if (typeof r !== "string") return;
       const bytes = await api.officeToPdf(r);
@@ -184,6 +171,25 @@ export function Convert() {
       await openPath(out);
     });
 
+  // Whatever is dropped picks the conversion it is for.
+  const over = useFileDrop(["pdf", ...IMAGE_EXT, ...OFFICE_EXT], (paths) => {
+    if (busy) return;
+    const of = (exts: string[]) => paths.filter((p) => exts.includes(p.split(".").pop()?.toLowerCase() ?? ""));
+    const [pdf] = of(["pdf"]);
+    const [office] = of(OFFICE_EXT);
+    const pics = of(IMAGE_EXT);
+    if (pics.length) {
+      setTarget("fromImages");
+      putImages(pics);
+    } else if (pdf) {
+      if (!fromPdf) setTarget("word");
+      void loadPicked(pdf);
+    } else if (office) {
+      setTarget("fromOffice");
+      if (hasConverter) void fromOffice(office);
+    }
+  });
+
   const moveImage = (i: number, by: number) =>
     setImages((cur) => {
       const next = [...cur];
@@ -192,17 +198,16 @@ export function Convert() {
       return next;
     });
 
-  const hasConverter = !!converters && (converters.office.length > 0 || !!converters.libreoffice);
   const officeNames = (converters?.office ?? []).map((a) => (a === "powerpoint" ? "PowerPoint" : a[0].toUpperCase() + a.slice(1)));
 
   return (
-    <div className="page">
+    <div className={over ? "page drop-over" : "page"}>
       <PageHeader title="Convert" subtitle="Everything happens on this computer. The original file is never changed." />
 
       {(["from", "to"] as const).map((g) => (
         <section key={g}>
           <h3 className="section-label">{g === "from" ? "From PDF" : "To PDF"}</h3>
-          <div className="preset-grid">
+          <div className="preset-grid four">
             {TARGETS.filter((t) => t.group === g).map((t) => (
               <button
                 key={t.id}
@@ -229,7 +234,7 @@ export function Convert() {
                     <strong>{src.name}</strong> <span className="muted">· {plural(src.pdf.numPages, "page")}</span>
                   </>
                 ) : (
-                  <span className="muted">Choose the PDF to convert.</span>
+                  <span className="muted">Choose the PDF to convert, or drop it here.</span>
                 )}
               </div>
               <button disabled={busy} onClick={() => void choosePdf()}>
@@ -273,7 +278,7 @@ export function Convert() {
           <>
             <div className="row-between">
               <span className="muted">
-                {images.length ? `${plural(images.length, "picture")}, one page each, in this order:` : "PNG, JPG, WebP, GIF or BMP."}
+                {images.length ? `${plural(images.length, "picture")}, one page each, in this order:` : "PNG, JPG, WebP, GIF or BMP. You can drop them here."}
               </span>
               <button disabled={busy} onClick={() => void addImages()}>
                 Add pictures…
@@ -285,10 +290,10 @@ export function Convert() {
                   <li key={p}>
                     <span className="ellipsis wide-ellipsis">{fileName(p)}</span>
                     <span className="grow" />
-                    <button className="icon" disabled={i === 0} title="Move up" onClick={() => moveImage(i, -1)}>
+                    <button className="icon" disabled={i === 0} title="Move up" aria-label={`Move ${fileName(p)} up`} onClick={() => moveImage(i, -1)}>
                       ↑
                     </button>
-                    <button className="icon" disabled={i === images.length - 1} title="Move down" onClick={() => moveImage(i, 1)}>
+                    <button className="icon" disabled={i === images.length - 1} title="Move down" aria-label={`Move ${fileName(p)} down`} onClick={() => moveImage(i, 1)}>
                       ↓
                     </button>
                     <button className="link" onClick={() => setImages((cur) => cur.filter((x) => x !== p))}>

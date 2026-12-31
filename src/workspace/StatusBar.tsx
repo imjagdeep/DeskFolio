@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { ChevronDownIcon, ChevronUpIcon, FitPageIcon, FitWidthIcon, MoonIcon, ZoomInIcon, ZoomOutIcon } from "../components/Icons";
+import { accelText } from "../shell/menu";
 import { goToPage, nextPage, setDark, setScale, useView, zoom, type ScaleValue } from "./viewer";
 
 const NAMED = ["auto", "page-actual", "page-fit", "page-width"] as const;
@@ -55,7 +56,7 @@ export function PageControls() {
         <ChevronDownIcon size={15} />
       </button>
       <span className="rail-sep" />
-      <button className="icon" title="Zoom out (Ctrl+-)" aria-label="Zoom out" onClick={() => zoom(-1)}>
+      <button className="icon" title={`Zoom out (${accelText("Mod+-")})`} aria-label="Zoom out" onClick={() => zoom(-1)}>
         <ZoomOutIcon size={16} />
       </button>
       <label className="zoom-pill" title="Zoom">
@@ -69,7 +70,7 @@ export function PageControls() {
           ))}
         </select>
       </label>
-      <button className="icon" title="Zoom in (Ctrl+=)" aria-label="Zoom in" onClick={() => zoom(1)}>
+      <button className="icon" title={`Zoom in (${accelText("Mod+=")})`} aria-label="Zoom in" onClick={() => zoom(1)}>
         <ZoomInIcon size={16} />
       </button>
       <button className={view.preset === "page-width" ? "icon on" : "icon"} title="Fit width" aria-label="Fit width" onClick={() => setScale("page-width")}>

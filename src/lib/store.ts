@@ -36,9 +36,12 @@ let toastId = 0;
 
 export function toast(text: string, error = false) {
   const id = ++toastId;
-  toastStore.set([...toastStore.get(), { id, text, error }]);
-  window.setTimeout(() => toastStore.set(toastStore.get().filter((t) => t.id !== id)), error ? 7000 : 3500);
+  // The same message again replaces the one on screen instead of piling up.
+  toastStore.set([...toastStore.get().filter((t) => t.text !== text), { id, text, error }]);
+  // Long enough to read: longer for errors and longer texts.
+  window.setTimeout(() => dismissToast(id), (error ? 7000 : 3500) + Math.max(0, text.length - 60) * 40);
 }
+export const dismissToast = (id: number) => toastStore.set(toastStore.get().filter((t) => t.id !== id));
 
 export const toastError = (e: unknown) => toast(errorText(e), true);
 

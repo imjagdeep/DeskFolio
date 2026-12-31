@@ -13,8 +13,8 @@ import { AnnotationEditorParamsType, AnnotationEditorType, AnnotationMode } from
 import { EventBus, GenericL10n, PDFFindController, PDFLinkService, PDFViewer, type PDFPageView } from "pdfjs-dist/web/pdf_viewer.mjs";
 import "pdfjs-dist/web/pdf_viewer.css";
 import { useSyncExternalStore } from "react";
-import { applyEdit, flushPending, setPendingFlush } from "../lib/doc";
-import type { PDFDocumentProxy } from "../lib/pdfjs";
+import { applyEdit, finishInBackground, flushPending, setPendingFlush, type OpenDoc } from "../lib/doc";
+import { ASSETS } from "../lib/pdfjs";
 import { createStore, toastError } from "../lib/store";
 
 /** "page-width" etc. are pdf.js's own preset names. */
@@ -93,10 +93,23 @@ const MARKS_EDIT = "Comments and markup";
  * Start a viewer in `container` (must be position: absolute, with `inner`
  * inside it) for one tab's document. Returns a function that stops it.
  */
-export function mountViewer(container: HTMLDivElement, inner: HTMLDivElement, tabId: number, pdf: PDFDocumentProxy): () => void {
+export function mountViewer(container: HTMLDivElement, inner: HTMLDivElement, doc: OpenDoc): () => void {
+  const { id: tabId, pdf } = doc;
   const eventBus = new EventBus();
   const linkService = new PDFLinkService({ eventBus });
   const findController = new PDFFindController({ eventBus, linkService });
+  // pdf.js puts a match in the middle of the window. Next to a wider page that
+  // pushes this one sideways and cuts it off: keep a page that fits in full view.
+  const showMatch = findController.scrollMatchIntoView.bind(findController);
+  findController.scrollMatchIntoView = (match) => {
+    const left = container.scrollLeft;
+    showMatch(match);
+    const page = match.element?.closest(".page");
+    if (!page || container.scrollLeft === left) return;
+    const p = page.getBoundingClientRect();
+    const c = container.getBoundingClientRect();
+    if (p.width <= c.width) container.scrollLeft += p.left + p.width / 2 - (c.left + c.width / 2);
+  };
   const v = new PDFViewer({
     container,
     viewer: inner,
@@ -104,6 +117,7 @@ export function mountViewer(container: HTMLDivElement, inner: HTMLDivElement, ta
     linkService,
     findController,
     l10n: new GenericL10n("en-us"),
+    imageResourcesPath: `${ASSETS}images/`,
     // Show links and existing annotations; filling forms happens in Fill & Sign.
     annotationMode: AnnotationMode.ENABLE,
     // NONE (not DISABLE) turns the editor on, with no tool chosen yet.
@@ -124,23 +138,31 @@ export function mountViewer(container: HTMLDivElement, inner: HTMLDivElement, ta
   });
 
   // Track marks that aren't in the file yet.
-  let flushed = false;
+  let written = false;
+  let writing: Promise<void> | null = null;
   const storage = pdf.annotationStorage;
   // Entries in pdf.js's storage = marks added or changed in this viewer.
   const pending = () => storage.size > 0;
   const refreshPending = () => {
     if (viewStore.get().pendingMarks !== pending()) patch({ pendingMarks: pending() });
   };
-  const writeMarks = async () => {
-    if (flushed || !pending()) return;
-    flushed = true;
-    try {
-      const bytes = await pdf.saveDocument();
-      await applyEdit(bytes, MARKS_EDIT, tabId);
-    } catch (e) {
-      flushed = false;
-      toastError(e);
-    }
+  const writeMarks = (): Promise<void> => {
+    if (writing) return writing;
+    if (written || !pending()) return Promise.resolve();
+    // Set first: the document's new version takes this viewer down before applyEdit returns.
+    written = true;
+    writing = (async () => {
+      try {
+        // Not written (say, "Keep it as signed"): the marks stay pending.
+        written = await applyEdit(await pdf.saveDocument(), MARKS_EDIT, doc);
+      } catch (e) {
+        written = false;
+        toastError(e);
+      } finally {
+        writing = null;
+      }
+    })();
+    return writing;
   };
   setPendingFlush(writeMarks);
 
@@ -205,13 +227,7 @@ export function mountViewer(container: HTMLDivElement, inner: HTMLDivElement, ta
     });
     // Leaving with marks not yet in the file: write them now. pdf.js reads
     // the marks as saveDocument() is called, so the viewer can go right after.
-    if (!flushed && pending()) {
-      flushed = true;
-      pdf
-        .saveDocument()
-        .then((bytes) => applyEdit(bytes, MARKS_EDIT, tabId))
-        .catch(toastError);
-    }
+    finishInBackground(writeMarks());
     setPendingFlush(null);
     v.setDocument(null);
     linkService.setDocument(null, null);
@@ -238,6 +254,12 @@ export const hasViewer = () => viewer !== null;
 export const viewMode = () => viewStore.get().mode;
 export const viewPage = () => viewStore.get().page;
 export const activeViewerTab = () => tab;
+/** The page a document was last read at (a tool may show it before its view was ever opened). */
+export const lastPage = (docId: number) => (tab === docId ? viewStore.get().page : (remembered.get(docId)?.page ?? 1));
+/** Fill & Sign: things placed or typed there that aren't in the document yet. */
+export const notePending = (on: boolean) => {
+  if (viewStore.get().pendingMarks !== on) patch({ pendingMarks: on });
+};
 
 // ---------- commands (ribbon, status bar, menus, keys) ----------
 

@@ -3,10 +3,10 @@
 // so they can be reused; nothing is sent anywhere.
 
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
 import { createStore, toastError } from "../lib/store";
-import { useSyncExternalStore } from "react";
+import { useSheet } from "./Common";
 
 export interface Signature {
   id: string;
@@ -73,6 +73,7 @@ export function SignaturePad({ onDone, onCancel }: { onDone: (s: Signature) => v
   const [typed, setTyped] = useState("");
   const [hand, setHand] = useState(0);
   const pad = useRef<HTMLCanvasElement>(null);
+  const sheet = useSheet(onCancel);
   const drawing = useRef(false);
   const [hasInk, setHasInk] = useState(false);
 
@@ -116,6 +117,10 @@ export function SignaturePad({ onDone, onCancel }: { onDone: (s: Signature) => v
     ctx.lineJoin = "round";
     ctx.beginPath();
     ctx.moveTo(x, y);
+    // A tap makes a dot (over an i).
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    setHasInk(true);
   };
   const moveTo = (e: React.PointerEvent) => {
     if (!drawing.current) return;
@@ -145,6 +150,10 @@ export function SignaturePad({ onDone, onCancel }: { onDone: (s: Signature) => v
         URL.revokeObjectURL(url);
         setHasInk(true);
       };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        toastError("That file couldn't be read as a picture. Try a PNG or JPG.");
+      };
       img.src = url;
     } catch (e) {
       toastError(e);
@@ -161,7 +170,7 @@ export function SignaturePad({ onDone, onCancel }: { onDone: (s: Signature) => v
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sig-h">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sig-h" ref={sheet}>
       <div className="modal sig-modal">
         <h2 id="sig-h">New signature</h2>
         <div className="segmented" role="tablist">
@@ -173,7 +182,7 @@ export function SignaturePad({ onDone, onCancel }: { onDone: (s: Signature) => v
         </div>
         {tab === "type" && (
           <div className="sig-type">
-            <input autoFocus value={typed} placeholder="Your name" onChange={(e) => setTyped(e.target.value)} />
+            <input autoFocus value={typed} placeholder="Your name" aria-label="Your name" onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === "Enter" && hasInk && save()} />
             <div className="segmented small-seg">
               {HANDS.map((_, i) => (
                 <button key={i} className={hand === i ? "active" : ""} style={{ fontFamily: HANDS[i] }} onClick={() => setHand(i)}>

@@ -1,9 +1,9 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
-import { Empty, PageHeader } from "../components/Common";
+import { Empty, NumberField, PageHeader, useFileDrop } from "../components/Common";
 import { SplitIcon } from "../components/Icons";
 import { api } from "../lib/api";
-import { loadWithPassword, pickPdfs, useDoc } from "../lib/doc";
+import { loadWithPassword, pickPdfs, useDoc, writeNew } from "../lib/doc";
 import { fileName, parentDir, plural } from "../lib/format";
 import { closePdf } from "../lib/pdfjs";
 import { everyN, parseRanges, split } from "../lib/pdf/ops";
@@ -28,10 +28,8 @@ export function Split() {
   const [n, setN] = useState(1);
   const [busy, setBusy] = useState(false);
 
-  const pick = async () => {
+  const use = async (path: string) => {
     try {
-      const [path] = await pickPdfs(false, "PDF to split");
-      if (!path) return;
       const bytes = await api.readFile(path);
       const loaded = await loadWithPassword(bytes, fileName(path));
       if (!loaded) return;
@@ -41,6 +39,9 @@ export function Split() {
       toastError(e);
     }
   };
+
+  const pick = () => pickPdfs(false, "PDF to split").then(([path]) => (path ? use(path) : undefined)).catch(toastError);
+  const over = useFileDrop(["pdf"], ([path]) => !busy && void use(path));
 
   let groups: number[][] = [];
   let problem = "";
@@ -61,13 +62,14 @@ export function Split() {
       const parts = await split(src.bytes, groups, { password: src.password });
       const stem = src.name.replace(/\.pdf$/i, "");
       const sep = folder.includes("\\") ? "\\" : "/";
-      const names = groups.map((g) => {
+      let first = "";
+      for (const [i, g] of groups.entries()) {
         const label = g.length === 1 ? `page ${g[0] + 1}` : `pages ${g[0] + 1}-${g[g.length - 1] + 1}`;
-        return `${folder}${sep}${stem} (${label}).pdf`;
-      });
-      for (let i = 0; i < parts.length; i++) await api.writeFile(names[i], parts[i]);
+        const path = await writeNew(`${folder}${sep}${stem} (${label}).pdf`, parts[i]);
+        first ||= path;
+      }
       toast(`Saved ${plural(parts.length, "PDF")} in ${fileName(folder)}`);
-      await api.revealFile(names[0]);
+      await api.revealFile(first);
     } catch (e) {
       toastError(e);
     } finally {
@@ -76,13 +78,13 @@ export function Split() {
   };
 
   return (
-    <div className="page">
+    <div className={over ? "page drop-over" : "page"}>
       <PageHeader title="Split" subtitle="Cut a PDF into several smaller ones.">
-        {src && <button onClick={() => void pick()}>Choose another PDF…</button>}
+        {src && <button disabled={busy} onClick={() => void pick()}>Choose another PDF…</button>}
       </PageHeader>
 
       {!src ? (
-        <Empty Icon={SplitIcon} title="Choose the PDF to split">
+        <Empty Icon={SplitIcon} title="Choose the PDF to split" text="Or drop it here.">
           <button className="primary" onClick={() => void pick()}>
             Choose a PDF…
           </button>
@@ -116,13 +118,13 @@ export function Split() {
             {mode === "every" && (
               <label className="field">
                 <span>Pages per file</span>
-                <input type="number" min={1} max={src.pages} value={n} onChange={(e) => setN(Math.max(1, Number(e.target.value) || 1))} />
+                <NumberField min={1} max={src.pages} value={n} onChange={setN} />
               </label>
             )}
             {problem && <p className="error-text small">{problem}</p>}
           </div>
           <div className="action-bar">
-            <span className="muted">{groups.length ? `${plural(groups.length, "PDF")} will be saved` : "Type the page ranges"}</span>
+            <span className="muted">{groups.length ? `${plural(groups.length, "PDF")} will be saved${src.password || (!picked && doc?.protection) ? ", without a password" : ""}` : "Type the page ranges"}</span>
             <button className="primary" disabled={busy || !groups.length || !!problem} onClick={() => void run()}>
               {busy ? "Splitting…" : "Split and save…"}
             </button>

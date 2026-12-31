@@ -17,6 +17,7 @@ import {
 import type { Page } from "../workspace/pages";
 import { activate, forgetRecent, openDialog, openPath, useRecent, useTabs } from "../lib/doc";
 import { fileName, parentDir } from "../lib/format";
+import { accelText } from "../shell/menu";
 import { dismissNews, newsText, openAgreement, useAgreementNews, useWaiting } from "../lib/sign/watch";
 
 type Group = "pages" | "sign" | "files";
@@ -86,7 +87,7 @@ export function Home({ onNavigate }: { onNavigate: (p: Page) => void; onOpened: 
             <DropIcon size={22} />
           </span>
           <strong>Drop PDFs here</strong>
-          <span className="home-drop-hint">or anywhere on this window · Ctrl+O</span>
+          <span className="home-drop-hint">or anywhere on this window · {accelText("Mod+O")}</span>
         </button>
 
         <section className="home-news" aria-label="Agreements news">

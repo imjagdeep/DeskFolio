@@ -3,22 +3,22 @@
 
 import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
-import { PageHeader } from "../components/Common";
+import { NumberField, PageHeader } from "../components/Common";
 import { hexToRgb, LivePreview, PageScopePicker, scopePages, SpotPicker, type PageScope } from "../components/PageTools";
 import { api } from "../lib/api";
 import { applyEdit, useDoc } from "../lib/doc";
 import { fileName } from "../lib/format";
 import { addOverlays, type FontName, type Overlay, type Spot } from "../lib/pdf/pagetools";
+import { asPdfImage } from "../lib/picture";
 import { toastError } from "../lib/store";
 import { back } from "../workspace/route";
-import { useView } from "../workspace/viewer";
+import { lastPage } from "../workspace/viewer";
 
 const FONTS: FontName[] = ["Helvetica-Bold", "Helvetica", "Times-Bold", "Times", "Courier"];
 const QUICK = ["DRAFT", "CONFIDENTIAL", "COPY", "SAMPLE", "DO NOT COPY", "PAID"];
 
 export function Watermark() {
   const doc = useDoc();
-  const view = useView();
   const [kind, setKind] = useState<"text" | "image">("text");
   const [text, setText] = useState("CONFIDENTIAL");
   const [font, setFont] = useState<FontName>("Helvetica-Bold");
@@ -33,8 +33,9 @@ export function Watermark() {
   const [scope, setScope] = useState<PageScope>({ kind: "all" });
   const [busy, setBusy] = useState(false);
   if (!doc) return null;
+  const current = Math.min(lastPage(doc.id), doc.pages);
 
-  const pages = scopePages(scope, view.page, doc.pages);
+  const pages = scopePages(scope, current, doc.pages);
   const overlay = (): Overlay | null =>
     kind === "text"
       ? { kind: "text", text, spot, font, size, color: hexToRgb(color), opacity, angle, margin: 36, behind }
@@ -46,14 +47,13 @@ export function Watermark() {
     if (typeof pages === "string") throw new Error(pages);
     return o ? addOverlays(doc.bytes, [o], { pages }, { password: doc.password }) : doc.bytes;
   };
-  const previewPage = typeof pages === "string" || !pages.length ? view.page - 1 : pages.includes(view.page - 1) ? view.page - 1 : pages[0];
+  const previewPage = typeof pages === "string" || !pages.length ? current - 1 : pages.includes(current - 1) ? current - 1 : pages[0];
 
   const pickImage = async () => {
     try {
       const path = await open({ title: "Watermark picture", filters: [{ name: "Picture", extensions: ["png", "jpg", "jpeg"] }] });
       if (typeof path !== "string") return;
-      const bytes = await api.readFile(path);
-      setImage({ bytes, type: /\.png$/i.test(path) ? "image/png" : "image/jpeg", name: fileName(path) });
+      setImage({ ...(await asPdfImage(await api.readFile(path), path)), name: fileName(path) });
     } catch (e) {
       toastError(e);
     }
@@ -62,7 +62,7 @@ export function Watermark() {
   const apply = async () => {
     setBusy(true);
     try {
-      if (await applyEdit(await make(), kind === "text" ? `Watermark "${text}"` : "Picture watermark")) back();
+      if (await applyEdit(await make(), kind === "text" ? `Watermark "${text}"` : "Picture watermark", doc)) back();
     } catch (e) {
       toastError(e);
     } finally {
@@ -111,7 +111,7 @@ export function Watermark() {
                 </label>
                 <label className="field">
                   <span>Size</span>
-                  <input type="number" min={6} max={300} value={size} onChange={(e) => setSize(Math.max(6, Math.min(300, Number(e.target.value) || 6)))} />
+                  <NumberField min={6} max={300} value={size} onChange={setSize} />
                 </label>
                 <label className="field">
                   <span>Colour</span>
@@ -146,7 +146,7 @@ export function Watermark() {
               <span>Angle</span>
               <div className="segmented small-seg">
                 {[0, 45, 90, -45].map((a) => (
-                  <button key={a} className={angle === a ? "active" : ""} onClick={() => setAngle(a)}>
+                  <button key={a} aria-pressed={angle === a} className={angle === a ? "active" : ""} onClick={() => setAngle(a)}>
                     {a}°
                   </button>
                 ))}

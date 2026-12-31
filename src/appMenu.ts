@@ -1,6 +1,5 @@
 // DeskFolio's menus: File, Edit, View, Tools, Window, Help.
 
-import { exit } from "@tauri-apps/plugin-process";
 import { useEffect, useMemo, useState } from "react";
 import { PAGES, type Page } from "./workspace/pages";
 import { api, type LabTool } from "./lib/api";
@@ -11,7 +10,7 @@ import {
   currentDoc,
   cycleTab,
   forgetRecent,
-  okToQuit,
+  quitApp,
   openDialog,
   openPath,
   saveAs,
@@ -61,7 +60,7 @@ export function useAppMenus(page: Page, go: (p: Page) => void): MenuDef[] {
             label: fileName(p),
             hidden: true,
             run: async () => {
-              if (!(await openPath(p))) forgetRecent(p);
+              await openPath(p);
             },
           })),
           "-",
@@ -82,7 +81,7 @@ export function useAppMenus(page: Page, go: (p: Page) => void): MenuDef[] {
         { label: "Open recent", icon: "history", items: recentItems },
         "-",
         { id: "save-as", icon: "save", label: "Save as…", accel: "Mod+S", enabled: hasDoc, run: () => void saveAs() },
-        { id: "save-over", icon: "save", label: "Save over original…", accel: "Mod+Shift+S", enabled: () => !!currentDoc()?.dirty, run: () => void saveOver() },
+        { id: "save-over", icon: "save", label: "Save over original…", accel: "Mod+Shift+S", enabled: () => !!currentDoc()?.dirty || view.pendingMarks, run: () => void saveOver() },
         { id: "print", icon: "print", label: "Print…", accel: "Mod+P", enabled: hasDoc, run: () => { const d = currentDoc(); if (d) void printDocument(d); } },
         { id: "reveal", icon: "open", label: "Show in folder", enabled: hasDoc, run: () => api.revealFile(currentDoc()?.path ?? "") },
         "-",
@@ -102,7 +101,7 @@ export function useAppMenus(page: Page, go: (p: Page) => void): MenuDef[] {
         { id: "account", icon: "user", label: "DeskLab account…", run: () => go("account") },
         { id: "settings", icon: "settings", label: "Settings…", accel: "Mod+,", run: () => go("settings") },
         "-",
-        { id: "exit", icon: "exit", label: "Exit", run: async () => (await okToQuit()) && exit(0) },
+        { id: "exit", icon: "exit", label: "Exit", run: quitApp },
       ],
     };
 

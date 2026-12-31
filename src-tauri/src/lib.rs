@@ -11,7 +11,7 @@ mod ocrlang;
 mod office;
 mod tsa;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -21,7 +21,7 @@ type CmdResult<T> = Result<T, String>;
 
 /// PDFs DeskFolio was started with, until the window asks for them.
 #[derive(Default)]
-struct Startup(Mutex<Vec<PathBuf>>);
+struct Startup(Mutex<Option<Vec<PathBuf>>>);
 
 #[derive(serde::Serialize)]
 struct AppInfo {
@@ -461,8 +461,26 @@ fn take_startup_paths(startup: State<'_, Startup>) -> Vec<PathBuf> {
     startup
         .0
         .lock()
-        .map(|mut v| std::mem::take(&mut *v))
+        .ok()
+        .and_then(|mut v| v.take())
         .unwrap_or_default()
+}
+
+/// Files to open now: kept until the window asks for them (macOS sends them
+/// while it is still loading), told straight away after that.
+fn hand_over(app: &AppHandle, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Some(startup) = app.try_state::<Startup>() {
+        if let Ok(mut waiting) = startup.0.lock() {
+            if let Some(list) = waiting.as_mut() {
+                list.extend(paths);
+                return;
+            }
+        }
+    }
+    let _ = app.emit("open-paths", paths);
 }
 
 /// Which Office converters this computer has (Office apps, LibreOffice).
@@ -495,7 +513,7 @@ fn open_link(app: AppHandle, id: String) -> CmdResult<()> {
         "releases" => "https://github.com/imjagdeep/DeskFolio/releases/latest",
         "repo" => "https://github.com/imjagdeep/DeskFolio",
         "issues" => "https://github.com/imjagdeep/DeskFolio/issues",
-        "site" => "https://jaggi.cc/tools/#deskfolio",
+        "site" => "https://getdesklab.com",
         "developer" => "https://github.com/imjagdeep",
         "deskzero" => "https://github.com/imjagdeep/DeskZero/releases/latest",
         "deskmedic" => "https://github.com/imjagdeep/DeskMedic/releases/latest",
@@ -545,14 +563,17 @@ fn show_main(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
     tauri::Builder::default()
+        // Before anything can run: macOS may hand over files very early.
+        .manage(Startup(Mutex::new(Some(files::paths_from_args(
+            &args, &cwd,
+        )))))
         // Must be first: opening a PDF while DeskFolio runs hands it over.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             show_main(app);
-            let paths = files::paths_from_args(&args);
-            if !paths.is_empty() {
-                let _ = app.emit("open-paths", paths);
-            }
+            hand_over(app, files::paths_from_args(&args, Path::new(&cwd)));
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -570,8 +591,6 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let args: Vec<String> = std::env::args().collect();
-            app.manage(Startup(Mutex::new(files::paths_from_args(&args))));
             app.manage(account::Account::new("deskfolio")?);
             // the account above installed rustls' crypto provider
             let client = reqwest::Client::builder()
@@ -633,10 +652,8 @@ pub fn run() {
             if let tauri::RunEvent::Opened { urls } = _event {
                 let paths: Vec<PathBuf> =
                     urls.iter().filter_map(|u| u.to_file_path().ok()).collect();
-                if !paths.is_empty() {
-                    show_main(_app);
-                    let _ = _app.emit("open-paths", paths);
-                }
+                show_main(_app);
+                hand_over(_app, paths);
             }
         });
 }

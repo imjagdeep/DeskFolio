@@ -2,7 +2,7 @@
 // insert, merge, split, images to PDF. Pure functions (no UI, no Tauri), so
 // they run in the app, in a browser and in vitest alike.
 
-import { degrees, PDFDocument, type PDFPage } from "@cantoo/pdf-lib";
+import { degrees, PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFStream, type PDFObject, type PDFPage } from "@cantoo/pdf-lib";
 
 export interface LoadOpts {
   password?: string;
@@ -55,6 +55,78 @@ export async function rebuild(bytes: Uint8Array, picks: PagePick[], opts: LoadOp
     out.addPage(page);
   });
   return saveDoc(out);
+}
+
+/** What a page may take from the page tree above it instead of saying itself. */
+const INHERITED = ["Resources", "MediaBox", "CropBox", "Rotate"];
+
+/**
+ * Put pages in a new order and/or leave some out (`order` = 0-based pages to
+ * keep), keeping everything that belongs to the document: bookmarks, form
+ * fields, links, attachments. Pages left out are gone from the file, not just
+ * hidden.
+ */
+export async function arrange(bytes: Uint8Array, order: number[], opts: LoadOpts = {}): Promise<Uint8Array> {
+  if (order.length === 0) throw new Error("A PDF needs at least one page.");
+  const doc = await load(bytes, opts);
+  const ctx = doc.context;
+  const pages = doc.getPages();
+  for (const i of order) if (!pages[i]) throw new Error(`There is no page ${i + 1}.`);
+  if (new Set(order).size !== order.length) throw new Error("Each page can be there only once.");
+  for (const p of pages) {
+    for (const k of INHERITED.map((n) => PDFName.of(n))) {
+      const v = p.node.has(k) ? undefined : p.node.getInheritableAttribute(k);
+      if (v) p.node.set(k, v);
+    }
+  }
+  const root = doc.catalog.Pages();
+  const rootRef = ctx.getObjectRef(root);
+  if (!rootRef) throw new Error("This PDF's list of pages is damaged.");
+  root.set(PDFName.of("Kids"), ctx.obj(order.map((i) => pages[i].ref)));
+  root.set(PDFName.of("Count"), PDFNumber.of(order.length));
+  for (const i of order) pages[i].node.set(PDFName.of("Parent"), rootRef);
+
+  const gone = new Set<PDFRef>();
+  pages.forEach((p, i) => {
+    if (order.includes(i)) return;
+    gone.add(p.ref);
+    p.node.Annots()?.asArray().forEach((a) => a instanceof PDFRef && gone.add(a));
+  });
+  if (gone.size) {
+    // Form fields that were only on those pages go too.
+    const prune = (list: PDFArray) => {
+      for (let i = list.size() - 1; i >= 0; i--) {
+        const ref = list.get(i);
+        const kids = (ref instanceof PDFRef && !gone.has(ref) ? ctx.lookupMaybe(ref, PDFDict) : undefined)?.lookupMaybe(PDFName.of("Kids"), PDFArray);
+        const had = kids?.size() ?? 0;
+        if (kids) prune(kids);
+        if ((ref instanceof PDFRef && gone.has(ref)) || (had && !kids?.size())) list.remove(i);
+      }
+    };
+    const fields = doc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict)?.lookupMaybe(PDFName.of("Fields"), PDFArray);
+    if (fields) prune(fields);
+    gone.forEach((ref) => ctx.delete(ref));
+  }
+  dropUnused(doc);
+  return saveDoc(doc);
+}
+
+/** Take out objects nothing points at any more (they would still be saved, and could be dug up). */
+function dropUnused(doc: PDFDocument) {
+  const ctx = doc.context;
+  const used = new Set<PDFRef>();
+  const todo: (PDFObject | undefined)[] = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt, ctx.trailerInfo.ID];
+  while (todo.length) {
+    const o = todo.pop();
+    if (o instanceof PDFRef) {
+      if (used.has(o)) continue;
+      used.add(o);
+      todo.push(ctx.lookup(o));
+    } else if (o instanceof PDFDict) todo.push(...o.values());
+    else if (o instanceof PDFArray) todo.push(...o.asArray());
+    else if (o instanceof PDFStream) todo.push(o.dict);
+  }
+  for (const [ref] of ctx.enumerateIndirectObjects()) if (!used.has(ref)) ctx.delete(ref);
 }
 
 /** Rotate some pages (0-based) in place, keeping everything else. */

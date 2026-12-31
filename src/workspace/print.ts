@@ -2,7 +2,7 @@
 // into a print-only area and the system print dialog opens over it. Works
 // the same on Windows, macOS and Linux (window.print in the webview).
 
-import { flushPending, type OpenDoc } from "../lib/doc";
+import { currentDoc, flushPending, type OpenDoc } from "../lib/doc";
 import { renderPage } from "../lib/pdfjs";
 import { toast, toastError } from "../lib/store";
 
@@ -10,7 +10,7 @@ import { toast, toastError } from "../lib/store";
 const DPI_SCALE = 150 / 72;
 let printing = false;
 
-export async function printDocument(doc: OpenDoc, pages?: number[]): Promise<void> {
+export async function printDocument(opened: OpenDoc, pages?: number[]): Promise<void> {
   if (printing) return;
   printing = true;
   const root = document.createElement("div");
@@ -18,6 +18,9 @@ export async function printDocument(doc: OpenDoc, pages?: number[]): Promise<voi
   const urls: string[] = [];
   try {
     await flushPending();
+    // Writing the marks made a new version of the document.
+    const now = currentDoc();
+    const doc = now?.id === opened.id ? now : opened;
     const list = pages?.length ? pages : Array.from({ length: doc.pages }, (_, i) => i);
     if (list.length > 20) toast(`Preparing ${list.length} pages to print…`);
     const canvas = document.createElement("canvas");

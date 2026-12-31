@@ -2,13 +2,13 @@
 // changes; what's outside stays in the file, as in Acrobat.
 
 import { useState } from "react";
-import { PageHeader } from "../components/Common";
+import { NumberField, PageHeader } from "../components/Common";
 import { LivePreview, PageScopePicker, scopePages, type PageScope } from "../components/PageTools";
 import { applyEdit, useDoc } from "../lib/doc";
 import { cropPages, type Margins } from "../lib/pdf/pagetools";
 import { toastError } from "../lib/store";
 import { back } from "../workspace/route";
-import { useView } from "../workspace/viewer";
+import { lastPage } from "../workspace/viewer";
 
 const MM = 72 / 25.4;
 const SIDES: { id: keyof Margins; label: string }[] = [
@@ -20,30 +20,29 @@ const SIDES: { id: keyof Margins; label: string }[] = [
 
 export function Crop() {
   const doc = useDoc();
-  const view = useView();
   const [mm, setMm] = useState<Margins>({ top: 10, right: 10, bottom: 10, left: 10 });
   const [scope, setScope] = useState<PageScope>({ kind: "all" });
   const [busy, setBusy] = useState(false);
   if (!doc) return null;
+  const current = Math.min(lastPage(doc.id), doc.pages);
 
-  const pages = scopePages(scope, view.page, doc.pages);
+  const pages = scopePages(scope, current, doc.pages);
   const pt = (): Margins => ({ top: mm.top * MM, right: mm.right * MM, bottom: mm.bottom * MM, left: mm.left * MM });
   const make = async () => {
     if (typeof pages === "string") throw new Error(pages);
     return cropPages(doc.bytes, pages, pt(), { password: doc.password });
   };
-  const previewPage = typeof pages === "string" || !pages.length ? view.page - 1 : pages.includes(view.page - 1) ? view.page - 1 : pages[0];
+  const previewPage = typeof pages === "string" || !pages.length ? current - 1 : pages.includes(current - 1) ? current - 1 : pages[0];
   const apply = async () => {
     setBusy(true);
     try {
-      if (await applyEdit(await make(), "Cropped pages")) back();
+      if (await applyEdit(await make(), "Cropped pages", doc)) back();
     } catch (e) {
       toastError(e);
     } finally {
       setBusy(false);
     }
   };
-  const set = (k: keyof Margins, v: number) => setMm({ ...mm, [k]: Math.max(0, Math.min(500, v)) });
 
   return (
     <div className="page wide">
@@ -54,7 +53,7 @@ export function Crop() {
             {SIDES.map((s) => (
               <label key={s.id} className="field">
                 <span>{s.label} (mm)</span>
-                <input type="number" min={0} max={500} step={1} value={mm[s.id]} onChange={(e) => set(s.id, Number(e.target.value) || 0)} />
+                <NumberField min={0} max={500} value={mm[s.id]} onChange={(v) => setMm({ ...mm, [s.id]: v })} />
               </label>
             ))}
           </div>
@@ -74,7 +73,7 @@ export function Crop() {
             <span className="muted small">Undo takes it back.</span>
             <div className="page-actions">
               <button onClick={back}>Cancel</button>
-              <button className="primary" disabled={busy || typeof pages === "string"} onClick={() => void apply()}>
+              <button className="primary" disabled={busy || typeof pages === "string" || !Object.values(mm).some(Boolean)} onClick={() => void apply()}>
                 {busy ? "Cropping…" : "Crop"}
               </button>
             </div>

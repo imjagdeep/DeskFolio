@@ -1,6 +1,9 @@
-import { PDFDocument } from "@cantoo/pdf-lib";
+import { PDFDict, PDFDocument, PDFName, PDFRawStream, StandardFonts } from "@cantoo/pdf-lib";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { describe, expect, it } from "vitest";
-import { everyN, imagesToPdf, insertPdf, merge, pageCount, parseRanges, rebuild, rotatePages, split } from "./ops";
+import { arrange, everyN, imagesToPdf, insertPdf, merge, pageCount, parseRanges, rebuild, rotatePages, split } from "./ops";
+import { listFields } from "./forms";
+import { writeBookmarks } from "./pagetools";
 
 /** A PDF whose page i (0-based) is (101 + i) points wide: order is visible. */
 async function sample(pages: number, offset = 0): Promise<Uint8Array> {
@@ -37,6 +40,49 @@ describe("rebuild", () => {
     await expect(rebuild(s, [])).rejects.toThrow("at least one page");
     await expect(rebuild(s, [{ index: 5 }])).rejects.toThrow("no page 6");
     await expect(rebuild(s, [{ index: 0, rotate: 45 }])).rejects.toThrow("90");
+  });
+});
+
+describe("arrange", () => {
+  /** Three pages with text, a form field on each, and a bookmark to each. */
+  async function full(): Promise<Uint8Array> {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let i = 0; i < 3; i++) {
+      const page = doc.addPage([101 + i, 200]);
+      page.drawText(`Secret ${i + 1}`, { x: 10, y: 150, size: 10, font });
+      doc.getForm().createTextField(`field${i + 1}`).addToPage(page, { x: 10, y: 50, width: 60, height: 14 });
+    }
+    return writeBookmarks(await doc.save(), [0, 1, 2].map((page) => ({ title: `To ${page + 1}`, page, children: [] })));
+  }
+
+  it("moves pages and keeps bookmarks and form fields on them", async () => {
+    const out = await arrange(await full(), [2, 0, 1]);
+    expect(await widths(out)).toEqual([103, 101, 102]);
+    expect((await listFields(out)).map((f) => [f.name, f.widgets[0].page])).toEqual([["field1", 1], ["field2", 2], ["field3", 0]]);
+    const pdf = await getDocument({ data: out }).promise;
+    const outline = await pdf.getOutline();
+    const at = await Promise.all(outline.map(async (o) => pdf.getPageIndex((o.dest as [{ num: number; gen: number }])[0])));
+    expect(at).toEqual([1, 2, 0]);
+    await pdf.loadingTask.destroy();
+  });
+
+  it("really removes a deleted page, with its text and fields", async () => {
+    const out = await arrange(await full(), [0, 2]);
+    expect(await widths(out)).toEqual([101, 103]);
+    expect((await listFields(out)).map((f) => f.name)).toEqual(["field1", "field3"]);
+    const doc = await PDFDocument.load(out);
+    // The page itself and what it was drawn with are gone from the file.
+    const objects = doc.context.enumerateIndirectObjects().map(([, o]) => o);
+    expect(objects.filter((o) => o instanceof PDFDict && o.get(PDFName.of("Type")) === PDFName.of("Page"))).toHaveLength(2);
+    const before = (await PDFDocument.load(await full())).context.enumerateIndirectObjects().filter(([, o]) => o instanceof PDFRawStream).length;
+    expect(objects.filter((o) => o instanceof PDFRawStream).length).toBeLessThan(before);
+  });
+
+  it("refuses nothing, missing and repeated pages", async () => {
+    await expect(arrange(await full(), [])).rejects.toThrow("at least one page");
+    await expect(arrange(await full(), [7])).rejects.toThrow("no page 8");
+    await expect(arrange(await full(), [0, 0])).rejects.toThrow("only once");
   });
 });
 

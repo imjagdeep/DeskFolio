@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Empty, PageHeader } from "../components/Common";
+import { Empty, PageHeader, useFileDrop } from "../components/Common";
 import { CompressIcon } from "../components/Icons";
 import { api } from "../lib/api";
-import { applyEdit, currentDoc, loadWithPassword, pickPdfs, saveBytes, useDoc } from "../lib/doc";
+import { applyEdit, bytesToSave, loadWithPassword, pickPdfs, saveBytes, useDoc } from "../lib/doc";
 import { fileName, humanSize, siblingPath } from "../lib/format";
 import { closePdf } from "../lib/pdfjs";
-import { toastError } from "../lib/store";
+import { toast, toastError } from "../lib/store";
+import { back } from "../workspace/route";
 
 type Preset = "light" | "balanced" | "strong";
 const PRESETS: { id: Preset; title: string; text: string }[] = [
@@ -19,31 +20,47 @@ interface Source {
   name: string;
   bytes: Uint8Array;
   password?: string;
-  /** It is the document open in DeskFolio. */
-  isOpenDoc: boolean;
 }
 
 export function Compress() {
   const doc = useDoc();
   const [picked, setPicked] = useState<Source | null>(null);
   const src: Source | null =
-    picked ?? (doc ? { path: doc.path, name: doc.name, bytes: doc.bytes, password: doc.password, isOpenDoc: true } : null);
+    picked ?? (doc ? { path: doc.path, name: doc.name, bytes: doc.bytes, password: doc.password } : null);
   const [preset, setPreset] = useState<Preset>("balanced");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ bytes: Uint8Array; before: number; preset: Preset } | null>(null);
+  const [made, setResult] = useState<{ bytes: Uint8Array; from: Uint8Array; before: number; preset: Preset } | null>(null);
+  // Only while it still belongs to the PDF shown (Undo, or another one chosen).
+  const result = made && src && made.from === src.bytes ? made : null;
 
-  const pick = async () => {
+  const use = async (path: string) => {
     try {
-      const [path] = await pickPdfs(false, "PDF to compress");
-      if (!path) return;
       const bytes = await api.readFile(path);
       const loaded = await loadWithPassword(bytes, fileName(path));
       if (!loaded) return;
       closePdf(loaded.pdf);
-      setPicked({ path, name: fileName(path), bytes, password: loaded.password, isOpenDoc: false });
+      setPicked({ path, name: fileName(path), bytes, password: loaded.password });
       setResult(null);
     } catch (e) {
       toastError(e);
+    }
+  };
+
+  const pick = () => pickPdfs(false, "PDF to compress").then(([path]) => (path ? use(path) : undefined)).catch(toastError);
+  const over = useFileDrop(["pdf"], ([path]) => !busy && void use(path));
+
+  // The open document keeps its password in the smaller copy.
+  const save = async (bytes: Uint8Array, path: string) => {
+    try {
+      await saveBytes(!picked && doc ? await bytesToSave({ ...doc, bytes }) : bytes, siblingPath(path, "compressed"));
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const keep = async (bytes: Uint8Array) => {
+    if (doc && (await applyEdit(bytes, `Compressed (${preset})`, doc))) {
+      toast("This is the smaller version now. Undo takes it back.");
+      back();
     }
   };
 
@@ -53,7 +70,7 @@ export function Compress() {
     setResult(null);
     try {
       const out = await api.compressPdf(src.bytes, preset, src.password);
-      setResult({ bytes: out, before: src.bytes.length, preset });
+      setResult({ bytes: out, from: src.bytes, before: src.bytes.length, preset });
     } catch (e) {
       toastError(e);
     } finally {
@@ -65,13 +82,13 @@ export function Compress() {
   const pct = result && result.before ? Math.round((saved / result.before) * 100) : 0;
 
   return (
-    <div className="page">
+    <div className={over ? "page drop-over" : "page"}>
       <PageHeader title="Compress" subtitle="Make a PDF smaller. Text and drawings stay sharp; photos are re-saved at a lower size.">
-        {src && <button onClick={() => void pick()}>Choose another PDF…</button>}
+        {src && <button disabled={busy} onClick={() => void pick()}>Choose another PDF…</button>}
       </PageHeader>
 
       {!src ? (
-        <Empty Icon={CompressIcon} title="Choose the PDF to compress">
+        <Empty Icon={CompressIcon} title="Choose the PDF to compress" text="Or drop it here.">
           <button className="primary" onClick={() => void pick()}>
             Choose a PDF…
           </button>
@@ -123,19 +140,19 @@ export function Compress() {
           )}
 
           <div className="action-bar">
-            <span className="muted">The original file is not changed.</span>
+            <span className="muted">The original file is not changed.{src.password ? " The smaller copy opens without a password." : ""}</span>
             <div className="page-actions">
               {result && result.bytes.length < result.before ? (
                 <>
-                  {src.isOpenDoc && currentDoc() && (
-                    <button disabled={busy} onClick={() => void applyEdit(result.bytes, `Compressed (${preset})`)}>
+                  {!picked && doc && (
+                    <button disabled={busy} onClick={() => void keep(result.bytes)}>
                       Keep editing the smaller one
                     </button>
                   )}
                   <button
                     className="primary"
                     disabled={busy}
-                    onClick={() => void saveBytes(result.bytes, siblingPath(src.path, "compressed"))}
+                    onClick={() => void save(result.bytes, src.path)}
                   >
                     Save as…
                   </button>

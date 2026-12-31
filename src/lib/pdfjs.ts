@@ -7,7 +7,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-const ASSETS = "/pdfjs/";
+export const ASSETS = "/pdfjs/";
 
 export type { PDFDocumentProxy };
 
@@ -39,6 +39,8 @@ export async function loadPdf(bytes: Uint8Array, password?: string): Promise<PDF
       // 1 = needs a password, 2 = wrong password.
       throw new PasswordNeeded(code === 2);
     }
+    if (!bytes.length) throw new Error("This file is empty (0 bytes). It may not have finished downloading or copying.");
+    if (e instanceof Error && e.name === "InvalidPDFException") throw new Error("This isn't a PDF, or the file is damaged.");
     throw e;
   }
 }
@@ -48,7 +50,14 @@ export function closePdf(doc: PDFDocumentProxy) {
   void doc.loadingTask.destroy();
 }
 
-/** Render one page (1-based) to a canvas at `scale` (CSS px per PDF pt). */
+/** The drawing under way on each canvas, and whose turn it is. */
+const drawing = new WeakMap<HTMLCanvasElement, { task: { cancel(): void; promise: Promise<void> } | null; turn: number }>();
+
+/**
+ * Render one page (1-based) to a canvas at `scale` (CSS px per PDF pt).
+ * pdf.js allows one drawing per canvas, so a newer call (quick page turning)
+ * stops the one before it.
+ */
 export async function renderPage(
   doc: PDFDocumentProxy,
   pageNo: number,
@@ -56,14 +65,30 @@ export async function renderPage(
   scale: number,
   rotation = 0,
 ): Promise<void> {
+  const mine = drawing.get(canvas) ?? { task: null, turn: 0 };
+  drawing.set(canvas, mine);
+  const turn = ++mine.turn;
   const page = await doc.getPage(pageNo);
+  if (mine.task) {
+    mine.task.cancel();
+    await mine.task.promise.catch(() => undefined);
+  }
+  if (mine.turn !== turn) return;
   const ratio = window.devicePixelRatio || 1;
   const viewport = page.getViewport({ scale: scale * ratio, rotation: (page.rotate + rotation) % 360 });
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   canvas.style.width = `${Math.ceil(viewport.width / ratio)}px`;
   canvas.style.height = `${Math.ceil(viewport.height / ratio)}px`;
-  await page.render({ canvas, viewport }).promise;
+  const task = page.render({ canvas, viewport });
+  mine.task = task;
+  try {
+    await task.promise;
+  } catch (e) {
+    if (mine.turn === turn || !(e instanceof Error && e.name === "RenderingCancelledException")) throw e;
+  } finally {
+    if (mine.task === task) mine.task = null;
+  }
 }
 
 /** Page size in PDF points, after the page's own rotation. */

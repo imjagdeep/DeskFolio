@@ -56,12 +56,13 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 /// PDFs passed on the command line ("Open with DeskFolio", double-click,
-/// drag onto the app icon).
-pub fn paths_from_args(args: &[String]) -> Vec<PathBuf> {
+/// drag onto the app icon). Relative names count from `cwd`, the folder the
+/// command was typed in.
+pub fn paths_from_args(args: &[String], cwd: &Path) -> Vec<PathBuf> {
     args.iter()
         .skip(1)
         .filter(|a| !a.starts_with('-'))
-        .map(PathBuf::from)
+        .map(|a| cwd.join(a))
         .filter(|p| p.is_file())
         .collect()
 }
@@ -105,6 +106,9 @@ mod tests {
             p.to_string_lossy().into_owned(),
             d.path().join("gone.pdf").to_string_lossy().into_owned(),
         ];
-        assert_eq!(paths_from_args(&args), vec![p]);
+        assert_eq!(paths_from_args(&args, Path::new("/")), vec![p.clone()]);
+        // A bare name counts from the folder the command was typed in.
+        let args = vec!["deskfolio".to_string(), "a.pdf".to_string()];
+        assert_eq!(paths_from_args(&args, d.path()), vec![p]);
     }
 }

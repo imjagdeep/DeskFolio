@@ -1,6 +1,5 @@
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { useEffect, useState } from "react";
-import { Empty, PageHeader } from "../components/Common";
+import { useState } from "react";
+import { Empty, PageHeader, useFileDrop } from "../components/Common";
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, MergeIcon, PlusIcon } from "../components/Icons";
 import { api } from "../lib/api";
 import { loadWithPassword, openPath, pickPdfs, saveBytes, useDoc } from "../lib/doc";
@@ -21,6 +20,16 @@ interface Item {
 }
 
 let nextKey = 1;
+
+/** What's wrong with an item's pages, if anything. */
+function rangeProblem(it: Item): string {
+  try {
+    if (it.range.trim()) parseRanges(it.range, it.pages);
+    return "";
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
 
 export function Merge() {
   const doc = useDoc();
@@ -44,18 +53,7 @@ export function Merge() {
   };
 
   // Files dropped on this page join the list instead of opening.
-  useEffect(() => {
-    document.body.dataset.dropTarget = "merge";
-    const un = getCurrentWebview().onDragDropEvent((e) => {
-      if (e.payload.type !== "drop") return;
-      const pdfs = e.payload.paths.filter((p) => p.toLowerCase().endsWith(".pdf"));
-      if (pdfs.length) void add(pdfs);
-    });
-    return () => {
-      delete document.body.dataset.dropTarget;
-      void un.then((f) => f());
-    };
-  }, []);
+  const over = useFileDrop(["pdf"], (paths) => !busy && void add(paths));
 
   const addOpenDoc = () => {
     if (!doc) return;
@@ -93,6 +91,7 @@ export function Merge() {
       const first = items[0];
       const target = await saveBytes(out, `${parentDir(first.path)}${first.path.includes("\\") ? "\\" : "/"}Merged.pdf`);
       if (target) {
+        // saveBytes already said it was saved; say what's in it.
         toast(`Merged ${plural(items.length, "file")} into ${fileName(target)} (${humanSize(out.length)})`);
         await openPath(target);
       }
@@ -104,7 +103,7 @@ export function Merge() {
   };
 
   return (
-    <div className="page">
+    <div className={over ? "page drop-over" : "page"}>
       <PageHeader title="Merge" subtitle="Join PDFs into one, in the order below.">
         {doc && (
           <button onClick={addOpenDoc} title={`Add ${doc.name}`}>
@@ -128,14 +127,7 @@ export function Merge() {
         <>
           <div className="card list">
             {items.map((it, i) => {
-              let rangeError = "";
-              if (it.range.trim()) {
-                try {
-                  parseRanges(it.range, it.pages);
-                } catch (e) {
-                  rangeError = e instanceof Error ? e.message : String(e);
-                }
-              }
+              const rangeError = rangeProblem(it);
               return (
                 <div className="list-row merge-row" key={it.key}>
                   <span className="merge-no">{i + 1}</span>
@@ -144,7 +136,7 @@ export function Merge() {
                       <strong>{it.name}</strong>
                     </div>
                     <div className="muted small">
-                      {plural(it.pages, "page")} · {humanSize(it.bytes.length)}
+                      {rangeError ? <span className="error-text">{rangeError}</span> : `${plural(it.pages, "page")} · ${humanSize(it.bytes.length)}`}
                     </div>
                   </div>
                   <label className="range-field">
@@ -174,7 +166,7 @@ export function Merge() {
             <span className="muted">
               {plural(items.length, "file")} · {plural(total, "page")} in the result
             </span>
-            <button className="primary" disabled={busy || items.length < 2} onClick={() => void run()}>
+            <button className="primary" disabled={busy || items.length < 2 || items.some((it) => rangeProblem(it))} onClick={() => void run()}>
               {busy ? "Merging…" : "Merge and save…"}
             </button>
           </div>

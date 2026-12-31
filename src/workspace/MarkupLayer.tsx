@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import type { Mark, RGB } from "../lib/pdf/markup";
 import { mergeLines, STAMPS } from "../lib/pdf/markup";
 import { currentDoc } from "../lib/doc";
+import { accelText } from "../shell/menu";
 import { addToDocument, markupState, RGB_HEX, useMarkup } from "./markup";
 import { addRedactions } from "./redact";
 import { requestSignature } from "./SignDialog";
@@ -181,7 +182,7 @@ export function MarkupLayer({ container }: { container: React.RefObject<HTMLDivE
               }}
             />
             <div className="note-draft-actions">
-              <span className="muted small">Ctrl+Enter to add</span>
+              <span className="muted small">{accelText("Mod+Enter")} to add</span>
               <button onClick={() => setNote(null)}>Cancel</button>
               <button className="primary" disabled={!text.trim()} onClick={saveNote}>
                 Add note

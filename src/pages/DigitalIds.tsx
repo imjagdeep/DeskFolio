@@ -57,7 +57,10 @@ function IdCard({ id, onChange }: { id: IdSummary; onChange: () => void }) {
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const expired = id.info.notAfter.getTime() < Date.now();
+  const [busy, setBusy] = useState(false);
+  const short = pw2 !== "" && pw2.length < 6;
   const doExport = async () => {
+    setBusy(true);
     try {
       const path = await save({ defaultPath: `${id.info.name}.pfx`, filters: [{ name: "Digital ID", extensions: ["pfx", "p12"] }] });
       if (!path) return;
@@ -68,6 +71,8 @@ function IdCard({ id, onChange }: { id: IdSummary; onChange: () => void }) {
       setPw2("");
     } catch (e) {
       toastError(e);
+    } finally {
+      setBusy(false);
     }
   };
   const doDelete = async () => {
@@ -112,11 +117,11 @@ function IdCard({ id, onChange }: { id: IdSummary; onChange: () => void }) {
             <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} />
           </label>
           <label className="field">
-            <span>Password for the exported file (empty = same)</span>
+            <span>Password for the exported file (empty = same, or 6 or more characters)</span>
             <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} />
           </label>
-          <button className="primary" disabled={!pw} onClick={() => void doExport()}>
-            Save .pfx…
+          <button className="primary" disabled={!pw || short || busy} title={short ? "Use at least 6 characters for the exported file" : undefined} onClick={() => void doExport()}>
+            {busy ? "Saving…" : "Save .pfx…"}
           </button>
         </div>
       )}
@@ -128,6 +133,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
   const [f, setF] = useState({ name: "", email: "", organization: "", country: "", pw: "", pw2: "", kind: "RSA" as "RSA" | "ECDSA" });
   const [busy, setBusy] = useState(false);
   const ok = f.name.trim() && f.pw.length >= 10 && f.pw === f.pw2;
+  const hint = f.pw && f.pw.length < 10 ? "The password is too short." : f.pw2 && f.pw !== f.pw2 ? "The two passwords are different." : "";
   const create = async () => {
     setBusy(true);
     try {
@@ -176,7 +182,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
       </div>
       <p className="muted small">The password is needed every time you sign. If you forget it, the ID can't be used; there is no reset.</p>
       <div className="action-bar">
-        <span />
+        <span className="error-text small">{hint}</span>
         <div className="page-actions">
           <button onClick={onDone}>Cancel</button>
           <button className="primary" disabled={!ok || busy} onClick={() => void create()}>
@@ -194,10 +200,15 @@ function ImportForm({ onDone }: { onDone: () => void }) {
   const [savePw, setSavePw] = useState("");
   const [busy, setBusy] = useState(false);
   const pick = async () => {
-    const p = await open({ title: "Digital ID file", filters: [{ name: "Digital ID", extensions: ["pfx", "p12"] }] });
-    if (typeof p === "string") setPath(p);
+    try {
+      const p = await open({ title: "Digital ID file", filters: [{ name: "Digital ID", extensions: ["pfx", "p12"] }] });
+      if (typeof p === "string") setPath(p);
+    } catch (e) {
+      toastError(e);
+    }
   };
   const needNew = pw.length < 10;
+  const ready = !!path && !!pw && !(needNew && savePw.length < 10) && !busy;
   const go = async () => {
     setBusy(true);
     try {
@@ -219,7 +230,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
       </div>
       <label className="field">
         <span>The file's password</span>
-        <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} />
+        <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ready && void go()} />
       </label>
       {pw && needNew && (
         <label className="field">
@@ -231,7 +242,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
         <span className="muted small">The file stays as it is; DeskFolio keeps its own locked copy.</span>
         <div className="page-actions">
           <button onClick={onDone}>Cancel</button>
-          <button className="primary" disabled={!path || !pw || (needNew && savePw.length < 10) || busy} onClick={() => void go()}>
+          <button className="primary" disabled={!ready} onClick={() => void go()}>
             {busy ? "Importing…" : "Import"}
           </button>
         </div>

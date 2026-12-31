@@ -27,13 +27,18 @@ function verdict(s: SignatureStatus, trusted: Set<string>): Verdict {
 
 export function SignaturesPanel({ doc }: { doc: OpenDoc }) {
   const [sigs, setSigs] = useState<SignatureStatus[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [trusted, setTrustedSet] = useState(trustedFingerprints);
   useEffect(() => {
     let live = true;
     setSigs(null);
+    setFailed(false);
     readSignatures(doc.bytes)
       .then((s) => live && setSigs(s))
-      .catch(() => live && setSigs([]));
+      .catch((e: unknown) => {
+        console.warn("Signatures:", e);
+        if (live) setFailed(true);
+      });
     return () => {
       live = false;
     };
@@ -44,15 +49,16 @@ export function SignaturesPanel({ doc }: { doc: OpenDoc }) {
     setTrustedSet(trustedFingerprints());
   };
 
+  if (failed) return <p className="error-text small side-pad">The digital signatures in this PDF couldn't be checked. Don't rely on them.</p>;
   if (sigs === null) return <p className="muted small side-pad">Checking signatures…</p>;
-  if (!sigs.length) return <p className="muted small side-pad">This PDF has no digital signatures. To sign it, use Fill &amp; Sign › Sign with digital ID.</p>;
+  if (!sigs.length) return <p className="muted small side-pad">This PDF has no digital signatures. To sign it, use Fill &amp; Sign › Sign with my ID.</p>;
   return (
     <ul className="sig-list">
-      {sigs.map((s) => {
+      {sigs.map((s, i) => {
         const v = verdict(s, trusted);
         const fp = s.signer?.fingerprint;
         return (
-          <li key={s.field} className={`sig-item ${v.cls}`}>
+          <li key={`${i}-${s.field}`} className={`sig-item ${v.cls}`}>
             <div className="sig-title">
               <span className={`sig-dot ${v.cls}`} aria-hidden="true" />
               <strong>{v.title}</strong>

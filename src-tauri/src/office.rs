@@ -252,8 +252,7 @@ fn with_libreoffice(soffice: &Path, input: &Path, work: &Path) -> Result<PathBuf
         .spawn()
         .map_err(|e| format!("can't start LibreOffice: {e}"))?;
     let o = wait_limited(child, LIMIT)?;
-    let stem = input.file_stem().ok_or("the file has no name")?;
-    let out = work.join(stem).with_extension("pdf");
+    let out = work.join(pdf_name(input).ok_or("the file has no name")?);
     if out.is_file() {
         Ok(out)
     } else {
@@ -263,6 +262,14 @@ fn with_libreoffice(soffice: &Path, input: &Path, work: &Path) -> Result<PathBuf
             err.trim().lines().next().unwrap_or("no details")
         ))
     }
+}
+
+/// What LibreOffice calls its result: "Q1.2 report.docx" → "Q1.2 report.pdf"
+/// (only the last ending goes; `with_extension` on the stem would drop more).
+fn pdf_name(input: &Path) -> Option<std::ffi::OsString> {
+    let mut name = input.file_stem()?.to_os_string();
+    name.push(".pdf");
+    Some(name)
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -326,6 +333,14 @@ mod tests {
         assert_eq!(kind_of(Path::new("deck.pptx")), Some(Kind::PowerPoint));
         assert_eq!(kind_of(Path::new("photo.jpg")), None);
         assert_eq!(kind_of(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn result_keeps_dots_in_the_name() {
+        assert_eq!(
+            pdf_name(Path::new("a/Q1.2 report.docx")).unwrap(),
+            "Q1.2 report.pdf"
+        );
     }
 
     #[test]

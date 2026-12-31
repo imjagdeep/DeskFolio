@@ -104,7 +104,7 @@ export async function addToDocument(marks: Mark[]): Promise<boolean> {
       marks.map((m) => ({ ...m, author: author || undefined })),
       { password: d.password },
     );
-    return await applyEdit(bytes, LABELS[marks[0].kind], d.id);
+    return await applyEdit(bytes, LABELS[marks[0].kind], d);
   } catch (e) {
     toastError(e);
     return false;
