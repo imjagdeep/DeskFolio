@@ -66,7 +66,7 @@ export function Protect() {
     try {
       const r = await sanitize(doc.bytes, clean);
       if (!r.removed.length) toast("Nothing of that kind was found.");
-      else if (await applyEdit(r.bytes, "Removed hidden information")) toast(`Removed ${r.removed.join(", ")}.`);
+      else if (await applyEdit(r.bytes, "Removed hidden information", doc)) toast(`Removed ${r.removed.join(", ")}.`);
     } catch (e) {
       toastError(e);
     } finally {

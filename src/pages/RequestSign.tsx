@@ -7,7 +7,7 @@ import type { PageViewport } from "pdfjs-dist";
 import { PageHeader } from "../components/Common";
 import { CloseIcon, PlusIcon } from "../components/Icons";
 import { refreshAccount, useAccount } from "../account/account";
-import { flushPending, useDoc, type OpenDoc } from "../lib/doc";
+import { currentDoc, flushPending, useDoc, type OpenDoc } from "../lib/doc";
 import type { FieldKind } from "../lib/sign/envelope";
 import { sendRequest, type DraftField, type Person } from "../lib/sign/requests";
 import { applyTemplate, deleteTemplate, listTemplates, makeTemplate, saveTemplate, type Template } from "../lib/sign/templates";
@@ -52,12 +52,27 @@ function useViewports(doc: OpenDoc, width: number) {
 
 function PageCanvas({ doc, index, viewport }: { doc: OpenDoc; index: number; viewport: PageViewport }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  // Only pages near the screen are drawn (and kept): a long PDF would fill the memory.
+  const [near, setNear] = useState(false);
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
+    const io = new IntersectionObserver(([e]) => setNear(e.isIntersecting), { rootMargin: "1200px 0px" });
+    io.observe(c);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    if (!near) {
+      c.width = c.height = 0;
+      return;
+    }
+    let live = true;
     let task: { cancel(): void } | null = null;
     (async () => {
       const page = await doc.pdf.getPage(index + 1);
+      if (!live) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       c.width = Math.floor(viewport.width * dpr);
       c.height = Math.floor(viewport.height * dpr);
@@ -67,18 +82,25 @@ function PageCanvas({ doc, index, viewport }: { doc: OpenDoc; index: number; vie
     })().catch((e: unknown) => {
       if (!(e instanceof Error && e.name === "RenderingCancelledException")) toastError(e);
     });
-    return () => task?.cancel();
-  }, [doc.pdf, index, viewport]);
+    return () => {
+      live = false;
+      task?.cancel();
+    };
+  }, [doc.pdf, index, viewport, near]);
   return <canvas ref={ref} className="rs-canvas" style={{ width: viewport.width, height: viewport.height }} aria-hidden="true" />;
 }
 
 export function RequestSign() {
   const doc = useDoc();
   const account = useAccount();
+  const [asked, setAsked] = useState(false);
   useEffect(() => {
-    refreshAccount().catch(() => undefined);
+    refreshAccount()
+      .catch(() => undefined)
+      .finally(() => setAsked(true));
   }, []);
   if (!doc) return null;
+  if (!account && !asked) return null;
   if (!account?.signed_in) {
     return (
       <div className="page">
@@ -109,22 +131,35 @@ export function nameFromEmail(email: string): string {
     .join(" ");
 }
 
+/** A request being put together, by document id: kept while you look elsewhere (not across restarts). */
+interface Draft {
+  people: Person[];
+  fields: Placed[];
+  title: string;
+  message: string;
+  sequential: boolean;
+  reminderDays: number;
+  expiresDays: number;
+}
+const drafts = new Map<number, Draft>();
+
 function Composer({ doc, accountEmail }: { doc: OpenDoc; accountEmail: string }) {
-  const [people, setPeople] = useState<Person[]>([{ local: nextId("p"), name: "", email: "", role: "signer", position: 1 }]);
-  const [fields, setFields] = useState<Placed[]>([]);
-  const [who, setWho] = useState<string>(people[0].local);
+  const [kept] = useState(() => drafts.get(doc.id));
+  const [people, setPeople] = useState<Person[]>(kept?.people ?? [{ local: nextId("p"), name: "", email: "", role: "signer", position: 1 }]);
+  const [fields, setFields] = useState<Placed[]>(kept?.fields ?? []);
+  const [who, setWho] = useState<string>(people.find((p) => p.role === "signer")?.local ?? "");
   const [kind, setKind] = useState<FieldKind>("signature");
   // A field being dragged from the Fields card onto a page (follows the pointer).
   const [ghost, setGhost] = useState<{ kind: FieldKind; x: number; y: number } | null>(null);
   const kindDragged = useRef(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [title, setTitle] = useState(doc.name.replace(/\.pdf$/i, ""));
-  const [message, setMessage] = useState("");
+  const [title, setTitle] = useState(kept?.title ?? doc.name.replace(/\.pdf$/i, ""));
+  const [message, setMessage] = useState(kept?.message ?? "");
   // Signers see this name ("Jordan Lee asks you to sign"); kept as your author name.
   const [fromName, setFromName] = useState(() => markupState().author.trim() || nameFromEmail(accountEmail));
-  const [sequential, setSequential] = useState(true);
-  const [reminderDays, setReminderDays] = useState(3);
-  const [expiresDays, setExpiresDays] = useState(30);
+  const [sequential, setSequential] = useState(kept?.sequential ?? true);
+  const [reminderDays, setReminderDays] = useState(kept?.reminderDays ?? 3);
+  const [expiresDays, setExpiresDays] = useState(kept?.expiresDays ?? 30);
   const [busy, setBusy] = useState(false);
   const [width, setWidth] = useState(720);
   const pagesRef = useRef<HTMLDivElement>(null);
@@ -133,6 +168,10 @@ function Composer({ doc, accountEmail }: { doc: OpenDoc; accountEmail: string })
   const [saving, setSaving] = useState(false);
   const [templateName, setTemplateName] = useState("");
   const [withContacts, setWithContacts] = useState(true);
+
+  useEffect(() => {
+    drafts.set(doc.id, { people, fields, title, message, sequential, reminderDays, expiresDays });
+  }, [doc.id, people, fields, title, message, sequential, reminderDays, expiresDays]);
 
   const pickTemplate = (id: string) => {
     const t = templates.find((x) => x.id === id);
@@ -230,7 +269,7 @@ function Composer({ doc, accountEmail }: { doc: OpenDoc; accountEmail: string })
 
   // Put a `fieldKind` field for the chosen person on `page`, centred on the pointer.
   const placeKind = (page: number, fieldKind: FieldKind, pageEl: HTMLElement, clientX: number, clientY: number) => {
-    if (!who) return;
+    if (!who) return toast("Add someone who signs first.", true);
     const box = pageEl.getBoundingClientRect();
     const k = KINDS.find((x) => x.kind === fieldKind) ?? KINDS[0];
     const scale = (viewports[page]?.scale ?? 1);
@@ -342,18 +381,20 @@ function Composer({ doc, accountEmail }: { doc: OpenDoc; accountEmail: string })
     const coded = signers.filter((s) => s.accessCode?.trim()).map((s) => s.name.trim());
     const { ask } = await import("@tauri-apps/plugin-dialog");
     const codeNote = coded.length ? ` Tell ${coded.join(" and ")} ${coded.length === 1 ? "their" : "their own"} access code yourself; it isn't in the email and isn't saved anywhere.` : "";
+    setBusy(true);
     const ok = await ask(`Send "${title.trim()}" for signature? ${names} will get an email from DeskLab Sign with a private link${sequential && signers.length > 1 ? ", one after another" : ""}.${codeNote}`, {
       title: "Send for signature",
       okLabel: "Send",
       cancelLabel: "Not yet",
-    });
-    if (!ok) return;
-    setBusy(true);
+    }).catch((e: unknown) => (toastError(e), false));
+    if (!ok) return setBusy(false);
     if (fromName.trim() !== markupState().author.trim()) setMarkup({ author: fromName.trim() });
     try {
       await flushPending();
+      const d = currentDoc();
+      if (d?.id !== doc.id) return;
       const r = await sendRequest({
-        pdf: doc.bytes,
+        pdf: d.bytes,
         title: title.trim(),
         ownerName: fromName.trim(),
         message: message.trim(),
@@ -364,6 +405,7 @@ function Composer({ doc, accountEmail }: { doc: OpenDoc; accountEmail: string })
         fields,
       });
       toast(r.failed.length ? "Sent, but an email couldn't be delivered; use Send again in Agreements." : "Sent for signature.");
+      drafts.delete(doc.id);
       go("agreements");
     } catch (e) {
       toastError(e);
@@ -485,7 +527,7 @@ function Composer({ doc, accountEmail }: { doc: OpenDoc; accountEmail: string })
             <p className="muted small">Pick a person, then drag a field onto the page (or pick the field and click the page). Drag to move, use the corner to resize, Delete to remove.</p>
             <div className="rs-kinds">
               {KINDS.map((k) => (
-                <button key={k.kind} className={kind === k.kind ? "rs-kind on" : "rs-kind"} title="Drag onto the page, or pick it and click the page" onPointerDown={(e) => dragKind(k.kind, e)} onClick={() => pickKind(k.kind)}>
+                <button key={k.kind} className={kind === k.kind ? "rs-kind on" : "rs-kind"} aria-pressed={kind === k.kind} title="Drag onto the page, or pick it and click the page" onPointerDown={(e) => dragKind(k.kind, e)} onClick={() => pickKind(k.kind)}>
                   {k.label}
                 </button>
               ))}

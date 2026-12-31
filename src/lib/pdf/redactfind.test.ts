@@ -33,6 +33,14 @@ describe("finding text to redact", () => {
     expect(x0).toBeCloseTo(17, 5);
   });
 
+  it("finds words a PDF draws in pieces, with one box around them", () => {
+    const pieces = [run("John", 100), run("Smith", 125), run("john", 100, 480), run("elsewhere", 400, 480), run("sm", 100, 460), run("ith@example.com", 110, 460)];
+    const hits = findHits(pieces, "john smith", ["email"]);
+    expect(hits.map((h) => h.text)).toEqual(["John Smith", "smith@example.com"]);
+    expect(hits[0].rect[0]).toBeCloseTo(97, 5);
+    expect(hits[0].rect[2]).toBeCloseTo(153, 5);
+  });
+
   it("finds nothing when nothing is asked", () => {
     expect(findHits([run("anything at all")], "  ", [])).toEqual([]);
   });

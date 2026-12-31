@@ -5,6 +5,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useSignatures } from "../components/SignaturePad";
+import { useSheet } from "../components/Common";
 import { api } from "../lib/api";
 import { currentDoc, flushPending, pickSavePath, replaceWithSaved } from "../lib/doc";
 import { siblingPath } from "../lib/format";
@@ -58,6 +59,10 @@ function dataUrlBytes(url: string): Uint8Array {
 
 export function SignDialog() {
   const req = useRequest();
+  return req ? <SignSheet req={req} /> : null;
+}
+
+function SignSheet({ req }: { req: SignRequest }) {
   const sigs = useSignatures();
   const [ids, setIds] = useState<IdSummary[] | null>(null);
   const [file, setFile] = useState("");
@@ -77,7 +82,6 @@ export function SignDialog() {
   }, []);
 
   useEffect(() => {
-    if (!req) return;
     let live = true;
     setPw("");
     // Show the newest handwritten signature by default ("No, just the text" stays one click away).
@@ -102,8 +106,8 @@ export function SignDialog() {
     };
   }, [req]);
 
-  if (!req) return null;
   const close = () => reqStore.set(null);
+  const sheet = useSheet(() => !busy && close());
   const chosen = ids?.find((i) => i.file === file);
 
   const sign = async () => {
@@ -138,7 +142,7 @@ export function SignDialog() {
       const target = await pickSavePath(siblingPath(doc.path, "signed"));
       if (!target) return;
       await api.writeFile(target, signed);
-      await replaceWithSaved(signed, target, `Signed by ${chosen.info.name}`);
+      await replaceWithSaved(signed, target, `Signed by ${chosen.info.name}`, doc.id);
       try {
         localStorage.setItem(LAST_ID, chosen.file);
       } catch {
@@ -156,7 +160,7 @@ export function SignDialog() {
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Sign with digital ID">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Sign with digital ID" ref={sheet}>
       <div className="modal card sign-dialog">
         <h2>Sign with a digital ID</h2>
         {ids === null && <p className="muted">Reading your digital IDs…</p>}

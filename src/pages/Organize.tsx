@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Empty, PageHeader } from "../components/Common";
 import { OrganizeIcon, PlusIcon, RotateIcon, TrashIcon, UndoIcon } from "../components/Icons";
 import { api } from "../lib/api";
-import { applyEdit, canUndo, loadWithPassword, openDialog, pickPdfs, saveBytes, undo, useDoc, type OpenDoc } from "../lib/doc";
+import { applyEdit, canUndo, currentDoc, flushPending, loadWithPassword, openDialog, pickPdfs, saveBytes, undo, useDoc, type OpenDoc } from "../lib/doc";
 import { fileName, plural, siblingPath } from "../lib/format";
-import { insertPdf, rebuild, rotatePages } from "../lib/pdf/ops";
+import { arrange, insertPdf, rebuild, rotatePages } from "../lib/pdf/ops";
 import { closePdf, renderPage } from "../lib/pdfjs";
 import { toast, toastError } from "../lib/store";
+import { accelText, isMac } from "../shell/menu";
 
 export function Organize() {
   const doc = useDoc();
@@ -16,8 +17,13 @@ export function Organize() {
   const grid = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | null>(null);
 
-  // A new version of the document: selection indexes no longer apply.
-  useEffect(() => setSel(new Set()), [doc?.rev]);
+  // A new version of the document: selection indexes no longer apply
+  // (except after turning pages, which stay where they are).
+  const keepSel = useRef(false);
+  useEffect(() => {
+    if (!keepSel.current) setSel(new Set());
+    keepSel.current = false;
+  }, [doc?.rev]);
 
   if (!doc) {
     return (
@@ -35,10 +41,14 @@ export function Organize() {
   const selected = [...sel].sort((a, b) => a - b);
   const opts = { password: doc.password };
 
-  const run = async (what: string, f: () => Promise<Uint8Array>) => {
+  const run = async (what: string, f: (d: OpenDoc) => Promise<Uint8Array>) => {
+    if (busy) return;
     setBusy(true);
     try {
-      await applyEdit(await f(), what);
+      // Marks from the document view may still be on their way in.
+      await flushPending();
+      const d = currentDoc();
+      if (d) await applyEdit(await f(d), what, d);
     } catch (e) {
       toastError(e);
     } finally {
@@ -65,18 +75,34 @@ export function Organize() {
     if (!e.shiftKey) anchor.current = i;
   };
 
+  const key = (i: number, e: React.KeyboardEvent) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (e.key === "Enter" || e.key === " ") {
+      anchor.current ??= i;
+      setSel((prev) => {
+        const next = new Set(prev);
+        if (!next.delete(i)) next.add(i);
+        return next;
+      });
+    } else if ((e.key === "Delete" || e.key === "Backspace") && selected.length) remove();
+    else if (mod && e.key.toLowerCase() === "a") setSel(new Set(pages));
+    else if (e.key === "Escape") setSel(new Set());
+    else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      const next = grid.current?.querySelector<HTMLElement>(`[data-tile="${i + (e.key === "ArrowRight" ? 1 : -1)}"]`);
+      next?.focus();
+    } else return;
+    e.preventDefault();
+  };
+
   const rotate = (by: number) =>
-    run(`Rotated ${plural(selected.length, "page")}`, () => rotatePages(doc.bytes, selected, by, opts));
+    run(`Rotated ${plural(selected.length, "page")}`, (d) => {
+      keepSel.current = true;
+      return rotatePages(d.bytes, selected, by, opts);
+    });
 
   const remove = () => {
     if (selected.length >= doc.pages) return toast("A PDF needs at least one page; keep one.", true);
-    void run(`Deleted ${plural(selected.length, "page")}`, () =>
-      rebuild(
-        doc.bytes,
-        pages.filter((i) => !sel.has(i)).map((index) => ({ index })),
-        opts,
-      ),
-    );
+    void run(`Deleted ${plural(selected.length, "page")}`, (d) => arrange(d.bytes, pages.filter((i) => !sel.has(i)), opts));
   };
 
   const move = (from: number, to: number) => {
@@ -86,7 +112,7 @@ export function Organize() {
     const before = pages.slice(0, to).filter((i) => !moving.includes(i)).length;
     const order = [...rest.slice(0, before), ...moving, ...rest.slice(before)];
     if (order.every((v, k) => v === k)) return;
-    void run(`Moved ${plural(moving.length, "page")}`, () => rebuild(doc.bytes, order.map((index) => ({ index })), opts));
+    void run(`Moved ${plural(moving.length, "page")}`, (d) => arrange(d.bytes, order, opts));
   };
 
   const insert = async () => {
@@ -98,7 +124,7 @@ export function Organize() {
       if (!loaded) return;
       closePdf(loaded.pdf);
       const at = selected.length ? selected[selected.length - 1] + 1 : doc.pages;
-      await run(`Inserted ${fileName(path)}`, () => insertPdf(doc.bytes, bytes, at, opts, { password: loaded.password }));
+      await run(`Inserted ${fileName(path)}`, (d) => insertPdf(d.bytes, bytes, at, opts, { password: loaded.password }));
     } catch (e) {
       toastError(e);
     }
@@ -140,12 +166,17 @@ export function Organize() {
     const onMove = (ev: PointerEvent) => {
       if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 6) return;
       dragging = true;
-      setDrag({ from: i, over: target(ev.clientX, ev.clientY) });
+      const over = target(ev.clientX, ev.clientY);
+      setDrag({ from: i, over });
+      // Brings the next row into view when dragging towards an edge.
+      grid.current?.querySelector(`[data-tile="${Math.min(over, doc.pages - 1)}"]`)?.scrollIntoView({ block: "nearest" });
     };
     const onUp = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      if (dragging) {
+      window.removeEventListener("pointercancel", onUp);
+      if (ev.type === "pointercancel") setDrag(null);
+      else if (dragging) {
         const over = target(ev.clientX, ev.clientY);
         setDrag(null);
         move(i, over);
@@ -153,12 +184,13 @@ export function Organize() {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   return (
     <div className="page wide">
       <PageHeader title="Organize pages" subtitle={`${doc.name} · ${plural(doc.pages, "page")}`}>
-        <button className="icon" title="Undo (Ctrl+Z)" disabled={!canUndo() || busy} onClick={() => void undo()}>
+        <button className="icon" title={`Undo (${accelText("Mod+Z")})`} aria-label="Undo" disabled={!canUndo() || busy} onClick={() => void undo()}>
           <UndoIcon size={16} />
         </button>
         <button className="with-icon" disabled={busy} onClick={() => void insert()}>
@@ -166,7 +198,7 @@ export function Organize() {
         </button>
       </PageHeader>
       <p className="muted small">
-        Click to select (Ctrl to add, Shift for a range), drag to move. Changes apply straight away; Undo takes them back,
+        Click to select ({isMac ? "⌘" : "Ctrl"} to add, Shift for a range), drag to move. Changes apply straight away; Undo takes them back,
         and nothing is saved until you choose Save as… (top right).
       </p>
 
@@ -204,6 +236,7 @@ export function Organize() {
             dropBefore={drag !== null && drag.over === i}
             dragging={drag !== null && (drag.from === i || (sel.has(drag.from) && sel.has(i)))}
             onClick={(e) => click(i, e)}
+            onKeyDown={(e) => key(i, e)}
             onPointerDown={(e) => onPointerDown(i, e)}
           />
         ))}
@@ -220,6 +253,7 @@ function PageTile({
   dropBefore,
   dragging,
   onClick,
+  onKeyDown,
   onPointerDown,
 }: {
   doc: OpenDoc;
@@ -228,6 +262,7 @@ function PageTile({
   dropBefore: boolean;
   dragging: boolean;
   onClick: (e: React.MouseEvent) => void;
+  onKeyDown: (e: React.KeyboardEvent) => void;
   onPointerDown: (e: React.PointerEvent) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -257,6 +292,7 @@ function PageTile({
       data-tile={index}
       className={["page-tile", selected && "selected", dropBefore && "drop-before", dragging && "dragging"].filter(Boolean).join(" ")}
       onClick={onClick}
+      onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       role="button"
       tabIndex={0}

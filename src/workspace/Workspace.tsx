@@ -20,7 +20,7 @@ import {
 } from "../components/Icons";
 import { useAgreementNews } from "../lib/sign/watch";
 import { SideNav, type NavGroup } from "../shell/SideNav";
-import { PAGES, type Page } from "./pages";
+import type { Page } from "./pages";
 import { cycleTab, useDoc } from "../lib/doc";
 import { textFieldFocused } from "../shell/shell";
 import { Compress } from "../pages/Compress";
@@ -153,7 +153,7 @@ export function Workspace() {
         return;
       }
       const k = keys.current;
-      if (!k.reading || textFieldFocused() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!k.reading || document.querySelector("[aria-modal]") || textFieldFocused() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "PageDown") nextPage(1);
       else if (e.key === "PageUp") nextPage(-1);
       else if (e.key === "Home" && e.target === document.body) goToPage(1);
@@ -165,7 +165,6 @@ export function Workspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const label = PAGES.find((p) => p.page === page)?.label ?? "";
   if (!doc) {
     return (
       <div className="home-frame">
@@ -182,7 +181,6 @@ export function Workspace() {
               <button className="with-icon" onClick={back}>
                 <ChevronLeftIcon size={14} /> Home
               </button>
-              <strong className="task-title">{label}</strong>
             </div>
           )}
           <main className="content" ref={content}>
@@ -210,10 +208,9 @@ export function Workspace() {
             <button className="with-icon" onClick={back}>
               <ChevronLeftIcon size={14} /> Back to {doc.name}
             </button>
-            <strong className="task-title">{label}</strong>
           </div>
           <main className="content" ref={content}>
-            <ToolPage page={page} />
+            <ToolPage key={doc.id} page={page} />
           </main>
         </div>
       )}

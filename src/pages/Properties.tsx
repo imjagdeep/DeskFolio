@@ -1,7 +1,7 @@
 // Document properties: title, author, subject, keywords (what other apps and
 // search show), plus facts about the file.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "../components/Common";
 import { applyEdit, useDoc } from "../lib/doc";
 import { humanSize } from "../lib/format";
@@ -15,6 +15,7 @@ export function Properties() {
   const [orig, setOrig] = useState<Props | null>(null);
   const [facts, setFacts] = useState<{ size: string; version: string; producer: string; created: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const last = useRef("");
 
   useEffect(() => {
     if (!doc) return;
@@ -22,8 +23,10 @@ export function Properties() {
     readProperties(doc.bytes, { password: doc.password })
       .then((v) => {
         if (!live) return;
-        setP(v);
+        // What you typed stays when only something else in the document changed.
+        setP((cur) => (cur && last.current && JSON.stringify(cur) !== last.current ? cur : v));
         setOrig(v);
+        last.current = JSON.stringify(v);
       })
       .catch(toastError);
     doc.pdf
@@ -42,14 +45,14 @@ export function Properties() {
     return () => {
       live = false;
     };
-  }, [doc]);
+  }, [doc?.bytes]);
 
   if (!doc || !p) return null;
   const changed = JSON.stringify(p) !== JSON.stringify(orig);
   const save = async () => {
     setBusy(true);
     try {
-      if (await applyEdit(await writeProperties(doc.bytes, p, { password: doc.password }), "Document properties")) back();
+      if (await applyEdit(await writeProperties(doc.bytes, p, { password: doc.password }), "Document properties", doc)) back();
     } catch (e) {
       toastError(e);
     } finally {
@@ -96,7 +99,7 @@ export function Properties() {
           )}
           <div>
             <span className="muted">Password</span>
-            <strong>{doc.password ? "Yes" : "No"}</strong>
+            <strong>{doc.password || doc.protection?.openPassword ? "Needed to open" : doc.protection ? "Only for changes" : "No"}</strong>
           </div>
         </div>
       )}

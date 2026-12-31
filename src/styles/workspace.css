@@ -22,9 +22,10 @@
 .app.app-workspace { display: flex; flex-direction: column; }
 .workspace, .task { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .task > .content { flex: 1; min-height: 0; }
-.task-bar { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 18px; background: var(--group); flex: none; }
+/* Only the way back: the page below has the title. */
+.task-bar { display: flex; flex: none; }
 .task-bar button { height: 30px; }
-.task-title { font-size: 13.5px; font-weight: 700; }
+.app-workspace .task > .task-bar + .content > .page { padding-top: 8px; }
 .work-area { flex: 1; min-height: 0; display: flex; gap: 12px; }
 
 /* ---------- ribbon ---------- */
@@ -173,7 +174,8 @@
   body.printing > *:not(#print-root) { display: none !important; }
   body.printing #print-root { display: block; }
   body.printing { background: #fff; }
-  .print-page { display: block; width: 100%; height: auto; break-after: page; page-break-after: always; }
+  /* One sheet each: a page as tall as the paper would spill onto a second one. */
+  .print-page { display: block; width: 100%; height: auto; max-height: 99vh; object-fit: contain; break-after: page; page-break-after: always; }
   .print-page:last-child { break-after: auto; page-break-after: auto; }
 }
 

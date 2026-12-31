@@ -66,7 +66,7 @@ export async function applyStamps(bytes: Uint8Array, stamps: Stamp[], opts: Load
       const lines = s.text.split("\n");
       // First baseline sits one line below the top of the box.
       lines.forEach((line, i) => {
-        const down = s.fontSize * (i + 0.85);
+        const down = s.fontSize * (i * 1.18 + 0.93);
         const [dx, dy] = along(s.pageRotation, 0, s.height - down);
         page.drawText(line, { x: s.x + dx, y: s.y + dy, size: s.fontSize, font, color: ink, rotate });
       });

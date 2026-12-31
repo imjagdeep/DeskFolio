@@ -110,6 +110,20 @@ describe("crop, blank pages, properties, bookmarks", () => {
     const doc = await PDFDocument.load(out);
     expect(doc.getPageCount()).toBe(5);
     expect(doc.getPage(1).getSize()).toEqual({ width: 595, height: 842 });
+    // After a page shown on its side: also on its side.
+    const side = await PDFDocument.load(await insertBlank(await sample(), 2, 1));
+    expect(side.getPage(2).getSize()).toEqual({ width: 842, height: 595 });
+  });
+
+  it("puts file names in as they are", () => {
+    expect(fillTemplate("{file}", 1, 1, { fileName: "cost $& $1.pdf" }, 0)).toBe("cost $& $1.pdf");
+  });
+
+  it("keeps web addresses in bookmarks", async () => {
+    const out = await writeBookmarks(await sample(), [{ title: "Site", page: 0, children: [], url: "https://example.com/a%20b" }]);
+    const pdf = await getDocument({ data: out }).promise;
+    expect((await pdf.getOutline())[0].url).toBe("https://example.com/a%20b");
+    await pdf.loadingTask.destroy();
   });
 
   it("writes and reads document properties", async () => {

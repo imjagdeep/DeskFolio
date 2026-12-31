@@ -123,7 +123,7 @@ export async function signPdf(bytes: Uint8Array, o: SignOptions, signer: Signer)
   const existing = new Set(
     fields.asArray().map((f) => {
       const d = f instanceof PDFRef ? ctx.lookup(f) : f;
-      return d instanceof PDFDict ? (d.lookupMaybe(PDFName.of("T"), PDFString)?.decodeText() ?? d.lookupMaybe(PDFName.of("T"), PDFHexString)?.decodeText() ?? "") : "";
+      return d instanceof PDFDict ? (d.lookupMaybe(PDFName.of("T"), PDFString, PDFHexString)?.decodeText() ?? "") : "";
     }),
   );
   let n = 1;
@@ -212,6 +212,14 @@ function hexBytes(v: unknown): Uint8Array | null {
 }
 
 /** Every signature in the file, checked. */
+/** "D:20261231093000-07'00'" → that moment (no zone = UTC). */
+export function pdfDate(text: string): Date | null {
+  const r = /^D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?(?:([+-])(\d{2})'?(\d{2})?)?/.exec(text);
+  if (!r) return null;
+  const offset = (+(r[8] ?? 0) * 60 + +(r[9] ?? 0)) * (r[7] === "-" ? -1 : 1);
+  return new Date(Date.UTC(+r[1], +r[2] - 1, +r[3], +(r[4] ?? 0), +(r[5] ?? 0) - offset, +(r[6] ?? 0)));
+}
+
 export async function readSignatures(bytes: Uint8Array): Promise<SignatureStatus[]> {
   let doc: PDFDocument;
   try {
@@ -243,11 +251,7 @@ export async function readSignatures(bytes: Uint8Array): Promise<SignatureStatus
       const contents = hexBytes(v.lookup(PDFName.of("Contents")));
       const base: Omit<SignatureStatus, "intact" | "wholeFile" | "signer"> = {
         field: name,
-        signedAt: (() => {
-          const m = textOf(v, "M");
-          const r = /^D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?/.exec(m);
-          return r ? new Date(Date.UTC(+r[1], +r[2] - 1, +r[3], +(r[4] ?? 0), +(r[5] ?? 0), +(r[6] ?? 0))) : null;
-        })(),
+        signedAt: pdfDate(textOf(v, "M")),
         reason: textOf(v, "Reason"),
         location: textOf(v, "Location"),
         page: pageNo >= 0 ? pageNo + 1 : null,

@@ -60,10 +60,11 @@ import {
   UndoIcon,
   type IconType,
 } from "../components/Icons";
-import { applyEdit, canUndo, currentDoc, saveAs, saveOver, undo, useDoc } from "../lib/doc";
+import { applyEdit, canUndo, currentDoc, flushPending, saveAs, saveOver, undo, useDoc } from "../lib/doc";
 import { insertBlank } from "../lib/pdf/pagetools";
 import { toastError } from "../lib/store";
 import { STAMPS } from "../lib/pdf/markup";
+import { accelText } from "../shell/menu";
 import { toggleFullscreen, toggleSidebar, useCompactSidebar } from "../shell/shell";
 import { clearOwnTool, HEX_RGB, RGB_HEX, setMarkup, setOwnTool, useMarkup, type OwnTool } from "./markup";
 import type { Page } from "./pages";
@@ -75,6 +76,7 @@ import {
   EDIT,
   editAction,
   HIGHLIGHT_COLORS,
+  lastPage,
   PARAM,
   rotateView,
   SCROLL,
@@ -86,7 +88,6 @@ import {
   setSpread,
   SPREAD,
   useView,
-  viewPage,
 } from "./viewer";
 
 interface Btn {
@@ -147,16 +148,20 @@ const WIDTHS = [1, 2, 3, 5, 8];
 const LINE_TOOLS = new Set<string>(["square", "circle", "line", "arrow", "underline", "strikeout"]);
 const TEXT_SIZES = [8, 10, 12, 14, 18, 24, 32];
 
-/** Insert a blank page after the page on screen. */
-async function addBlank() {
-  const d = currentDoc();
-  if (!d) return;
-  try {
-    const at = Math.min(d.pages, viewPage());
-    await applyEdit(await insertBlank(d.bytes, at, 1, { password: d.password }), `Blank page after page ${at}`);
-  } catch (e) {
-    toastError(e);
-  }
+/** Insert a blank page after the page on screen. Quick clicks each add one. */
+let adding: Promise<void> = Promise.resolve();
+function addBlank() {
+  adding = adding.then(async () => {
+    try {
+      await flushPending();
+      const d = currentDoc();
+      if (!d) return;
+      const at = Math.min(d.pages, lastPage(d.id));
+      await applyEdit(await insertBlank(d.bytes, at, 1, { password: d.password }), `Blank page after page ${at}`, d);
+    } catch (e) {
+      toastError(e);
+    }
+  });
 }
 
 export function Ribbon() {
@@ -287,7 +292,7 @@ export function Ribbon() {
       {
         label: "Zoom",
         items: [
-          { id: "actual", label: "Actual size", Icon: ActualSizeIcon, run: () => setScale("page-actual"), on: view.preset === "page-actual", needsView: true, tip: "Actual size (Ctrl+1)" },
+          { id: "actual", label: "Actual size", Icon: ActualSizeIcon, run: () => setScale("page-actual"), on: view.preset === "page-actual", needsView: true, tip: `Actual size (${accelText("Mod+1")})` },
         ],
       },
       {
@@ -325,10 +330,10 @@ export function Ribbon() {
         label: "Show",
         items: [
           { id: "panel", label: "Side panel", Icon: PanelLeftIcon, run: () => setPanel(panel ? null : "pages"), on: panel !== null, needsView: true, tip: "Pages, bookmarks, comments and search (F4)" },
-          { id: "find", label: "Find", Icon: SearchIcon, run: () => setPanel("search"), on: panel === "search", needsView: true, tip: "Find text (Ctrl+F)" },
+          { id: "find", label: "Find", Icon: SearchIcon, run: () => setPanel("search"), on: panel === "search", needsView: true, tip: `Find text (${accelText("Mod+F")})` },
           { id: "dark", label: "Reading mode", Icon: MoonIcon, run: () => setDark(!view.dark), on: view.dark, needsView: true, tip: "Light text on dark pages, easier at night" },
           { id: "full", label: "Full screen", Icon: FullScreenIcon, run: () => void toggleFullscreen(), tip: "Full screen (F11)" },
-          { id: "print", label: "Print", Icon: PrintIcon, run: () => { if (doc) void printDocument(doc); }, tip: "Print (Ctrl+P)" },
+          { id: "print", label: "Print", Icon: PrintIcon, run: () => { if (doc) void printDocument(doc).catch(toastError); }, tip: `Print (${accelText("Mod+P")})` },
         ],
       },
     ],
@@ -385,8 +390,8 @@ export function Ribbon() {
       {
         label: "Marks",
         items: [
-          { id: "mark-undo", label: "Undo", Icon: UndoIcon, run: () => editAction("undo"), off: !reading || !view.marks.canUndo, tip: "Undo the last mark (Ctrl+Z)" },
-          { id: "mark-redo", label: "Redo", Icon: RedoIcon, run: () => editAction("redo"), off: !reading || !view.marks.canRedo, tip: "Redo (Ctrl+Y)" },
+          { id: "mark-undo", label: "Undo", Icon: UndoIcon, run: () => editAction("undo"), off: !reading || !view.marks.canUndo, tip: `Undo the last mark (${accelText("Mod+Z")})` },
+          { id: "mark-redo", label: "Redo", Icon: RedoIcon, run: () => editAction("redo"), off: !reading || !view.marks.canRedo, tip: `Redo (${accelText("Mod+Y")})` },
           { id: "mark-delete", label: "Delete", Icon: TrashIcon, run: () => editAction("delete"), off: !reading || !view.marks.selected, tip: "Delete the selected mark (Delete)" },
           {
             id: "mark-done",
@@ -425,7 +430,7 @@ export function Ribbon() {
         label: "Arrange",
         items: [
           { id: "organize", label: "Organize pages", Icon: OrganizeIcon, run: tool("organize"), big: true, on: page === "organize", tip: "Reorder, rotate, delete, insert and extract pages" },
-          { id: "blank", label: "Blank page", Icon: BlankPageIcon, run: () => void addBlank(), needsView: true, tip: "Insert a blank page after this one" },
+          { id: "blank", label: "Blank page", Icon: BlankPageIcon, run: addBlank, needsView: true, tip: "Insert a blank page after this one" },
           { id: "extract", label: "Extract pages", Icon: ExtractIcon, run: () => go("organize"), tip: "Select pages in Organize, then Extract" },
         ],
       },
@@ -520,13 +525,25 @@ export function Ribbon() {
       <div className="modebar">
         <div className="mode-tabs" role="tablist" aria-label="Tools">
           {TABS.map((t) => (
-            <button key={t.id} role="tab" aria-selected={chosen === t.id} className={chosen === t.id ? "mode-tab active" : "mode-tab"} onClick={() => setChosen(t.id)}>
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={chosen === t.id}
+              className={chosen === t.id ? "mode-tab active" : "mode-tab"}
+              onClick={(e) => {
+                setChosen(t.id);
+                // In a narrow window the last tabs can be half out of sight.
+                e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+                // View is the document itself: leave the tool that covers it.
+                if (t.id === "view") go("view");
+              }}
+            >
               {t.label}
             </button>
           ))}
         </div>
         <div className="mode-end">
-          {view.pendingMarks && <span className="pending-note" title="Marks are added to the document when you press Done, save, or switch tabs">Unsaved marks</span>}
+          {view.pendingMarks && <span className="pending-note" title="They go into the document when you save, switch tabs or leave this tool">Not added yet</span>}
           {doc.protection && (
             <span className="doc-flag" title={doc.protection.openPassword ? "Opens with a password (kept when you save)" : "Has permission limits (kept when you save)"}>
               <LockIcon size={12} /> {doc.protection.openPassword ? "Password" : "Limited"}
@@ -537,21 +554,21 @@ export function Ribbon() {
               <span className="status-dot" /> {doc.edits.length} change{doc.edits.length === 1 ? "" : "s"}
             </span>
           )}
-          <button className="mode-quick" title="Find in document (Ctrl+F)" aria-label="Find" onClick={() => (go("view"), focusSearch())}>
+          <button className="mode-quick" title={`Find in document (${accelText("Mod+F")})`} aria-label="Find" onClick={() => (go("view"), focusSearch())}>
             <SearchIcon size={16} />
           </button>
-          <button className="mode-quick" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo()} onClick={() => void undo()}>
+          <button className="mode-quick" title={`Undo (${accelText("Mod+Z")})`} aria-label="Undo" disabled={!canUndo()} onClick={() => void undo()}>
             <UndoIcon size={16} />
           </button>
-          <button className="mode-quick" title="Print (Ctrl+P)" aria-label="Print" onClick={() => void printDocument(doc).catch(toastError)}>
+          <button className="mode-quick" title={`Print (${accelText("Mod+P")})`} aria-label="Print" onClick={() => void printDocument(doc).catch(toastError)}>
             <PrintIcon size={16} />
           </button>
-          {doc.dirty && (
-            <button className="mode-quick text" title="Save over the original file (Ctrl+Shift+S)" onClick={() => void saveOver()}>
+          {(doc.dirty || view.pendingMarks) && (
+            <button className="mode-quick text" title={`Save over the original file (${accelText("Mod+Shift+S")})`} onClick={() => void saveOver()}>
               Save
             </button>
           )}
-          <button className="mode-quick text primary" title="Save as a new file (Ctrl+S)" onClick={() => void saveAs()}>
+          <button className="mode-quick text primary" title={`Save as a new file (${accelText("Mod+S")})`} onClick={() => void saveAs()}>
             <SaveIcon size={14} /> Save as…
           </button>
         </div>
@@ -586,7 +603,7 @@ export function Ribbon() {
         <span className="rail-grow" />
         <button
           className="strip-btn strip-toggle"
-          title={compact ? "Show tool names (Ctrl+B)" : "Icons only (Ctrl+B)"}
+          title={`${compact ? "Show tool names" : "Icons only"} (${accelText("Mod+B")})`}
           aria-label={compact ? "Show tool names" : "Icons only"}
           aria-expanded={!compact}
           onClick={toggleSidebar}

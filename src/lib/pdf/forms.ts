@@ -30,6 +30,10 @@ export interface FormField {
   value: string;
   options: string[];
   multiline: boolean;
+  /** Text: the most characters it takes. */
+  maxLength?: number;
+  /** List: more than one can be chosen. */
+  multiple?: boolean;
   readOnly: boolean;
   widgets: FieldWidget[];
 }
@@ -71,9 +75,12 @@ export async function listFields(bytes: Uint8Array, opts: LoadOpts = {}): Promis
     let value = "";
     let options: string[] = [];
     let multiline = false;
+    let maxLength: number | undefined;
+    let multiple = false;
     if (f instanceof PDFTextField) {
       value = f.getText() ?? "";
       multiline = f.isMultiline();
+      maxLength = f.getMaxLength();
     } else if (f instanceof PDFCheckBox) value = String(f.isChecked());
     else if (f instanceof PDFRadioGroup) {
       value = f.getSelected() ?? "";
@@ -83,9 +90,10 @@ export async function listFields(bytes: Uint8Array, opts: LoadOpts = {}): Promis
       options = f.getOptions();
     } else if (f instanceof PDFOptionList) {
       value = f.getSelected().join("\n");
+      multiple = f.isMultiselect();
       options = f.getOptions();
     }
-    out.push({ name: f.getName(), kind, value, options, multiline, readOnly: f.isReadOnly(), widgets });
+    out.push({ name: f.getName(), kind, value, options, multiline, maxLength, multiple, readOnly: f.isReadOnly(), widgets });
   }
   return out;
 }

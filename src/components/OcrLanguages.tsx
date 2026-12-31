@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText, type OcrLangInfo } from "../lib/api";
 import { humanSize } from "../lib/format";
-import { MAX_OCR_LANGS, setOcrLangs, useOcrLangs } from "../lib/ocr";
+import { MAX_OCR_LANGS, ocrLangs, setOcrLangs, useOcrLangs } from "../lib/ocr";
 import { toast, toastError } from "../lib/store";
 
 export function OcrLanguages({ disabled }: { disabled?: boolean }) {
@@ -50,15 +50,16 @@ export function OcrLanguages({ disabled }: { disabled?: boolean }) {
       setBusy("");
       await refresh();
     }
-    setOcrLangs([...chosen, code]);
+    // The list as it is now: it may have changed during the download.
+    if (!ocrLangs().includes(code)) setOcrLangs([...ocrLangs(), code]);
   };
 
-  const remove = (code: string) => setOcrLangs(chosen.filter((c) => c !== code));
+  const remove = (code: string) => setOcrLangs(ocrLangs().filter((c) => c !== code));
 
   const deletePack = async (code: string) => {
     try {
       await api.ocrLangRemove(code);
-      setOcrLangs(chosen.filter((c) => c !== code));
+      setOcrLangs(ocrLangs().filter((c) => c !== code));
       await refresh();
     } catch (e) {
       toastError(e);
@@ -87,7 +88,7 @@ export function OcrLanguages({ disabled }: { disabled?: boolean }) {
           aria-label="Add a language"
           value=""
           disabled={disabled || full || !!busy || !packs}
-          onChange={(e) => void add(e.target.value)}
+          onChange={(e) => void add(e.target.value).catch(toastError)}
         >
           <option value="">{busy ? `Downloading ${nameOf(busy)}…` : full ? `Up to ${MAX_OCR_LANGS} languages` : "Add a language…"}</option>
           {addable.map((p) => (

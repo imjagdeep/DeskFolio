@@ -2,7 +2,7 @@ import { PDFDocument, PDFName, StandardFonts } from "@cantoo/pdf-lib";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { describe, expect, it } from "vitest";
 import { createSelfSigned, importPrivateKey } from "./cms";
-import { hasSignatures, readSignatures, signPdf, stampDate } from "./pades";
+import { hasSignatures, pdfDate, readSignatures, signPdf, stampDate } from "./pades";
 
 async function sample(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -15,6 +15,15 @@ async function signer(name: string, kind: "RSA" | "ECDSA" = "ECDSA") {
   const id = await createSelfSigned({ name, email: `${name.split(" ")[0].toLowerCase()}@example.com`, kind });
   return { cert: id.cert, chain: [], key: await importPrivateKey(id.pkcs8) };
 }
+
+describe("signing times", () => {
+  it("follows the time zone, as Acrobat writes it", () => {
+    expect(pdfDate("D:20261231093000-07'00'")?.toISOString()).toBe("2026-12-31T16:30:00.000Z");
+    expect(pdfDate("D:20261231093000+05'30")?.toISOString()).toBe("2026-12-31T04:00:00.000Z");
+    expect(pdfDate("D:20261231093000Z")?.toISOString()).toBe("2026-12-31T09:30:00.000Z");
+    expect(pdfDate("yesterday")).toBeNull();
+  });
+});
 
 describe("PDF signatures", () => {
   it("signs a PDF that pdf.js still opens, and reads the signature back as intact", async () => {

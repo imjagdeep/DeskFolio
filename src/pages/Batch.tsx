@@ -2,8 +2,8 @@
 // every file. Originals are never changed; each result is a new file.
 
 import { open } from "@tauri-apps/plugin-dialog";
-import { useRef, useState } from "react";
-import { PageHeader } from "../components/Common";
+import { useState, useSyncExternalStore } from "react";
+import { NumberField, PageHeader, useFileDrop } from "../components/Common";
 import { CloseIcon } from "../components/Icons";
 import { api } from "../lib/api";
 import { runBatch, type BatchPlan, type FileState, type OutputFormat } from "../lib/batch";
@@ -11,7 +11,8 @@ import { pickPdfs } from "../lib/doc";
 import { fileName, humanSize, parentDir, plural } from "../lib/format";
 import type { Spot, TextOverlay } from "../lib/pdf/pagetools";
 import { ALL_ALLOWED } from "../lib/pdf/protect";
-import { toast, toastError } from "../lib/store";
+import { useOcrLangs } from "../lib/ocr";
+import { createStore, toast, toastError } from "../lib/store";
 
 interface Settings {
   ocr: boolean;
@@ -115,15 +116,23 @@ function toPlan(s: Settings, password: string, inputPassword: string): BatchPlan
 
 const STATE_LABEL: Record<FileState["state"], string> = { waiting: "Waiting", working: "Working…", done: "Done", failed: "Failed", skipped: "Not done" };
 
+/** The list and the run outlive the page: a long run carries on while you read something else. */
+interface Run {
+  files: string[];
+  states: FileState[] | null;
+  stop: AbortController | null;
+}
+const runStore = createStore<Run>({ files: [], states: null, stop: null });
+const patchRun = (p: Partial<Run>) => runStore.set({ ...runStore.get(), ...p });
+
 export function Batch() {
-  const [files, setFiles] = useState<string[]>([]);
+  const { files, states, stop } = useSyncExternalStore(runStore.subscribe, runStore.get);
+  const running = stop !== null;
+  const langs = useOcrLangs();
   const [s, setS] = useState<Settings>(readSettings);
   const [password, setPassword] = useState("");
   const [inputPassword, setInputPassword] = useState("");
   const [subfolders, setSubfolders] = useState(false);
-  const [states, setStates] = useState<FileState[] | null>(null);
-  const [running, setRunning] = useState(false);
-  const stop = useRef<AbortController | null>(null);
 
   const set = (patch: Partial<Settings>) => {
     const next = { ...s, ...patch };
@@ -135,14 +144,16 @@ export function Batch() {
     }
   };
   const add = (paths: string[]) => {
-    setStates(null);
-    setFiles((old) => [...old, ...paths.filter((p) => !old.includes(p))]);
+    const old = runStore.get().files;
+    const more = paths.filter((p) => !old.includes(p));
+    if (more.length) patchRun({ states: null, files: [...old, ...more] });
   };
-  const addFiles = async () => add(await pickPdfs(true, "PDFs to process"));
+  const addFiles = () => pickPdfs(true, "PDFs to process").then(add).catch(toastError);
+  const over = useFileDrop(["pdf"], (paths) => !running && add(paths));
   const addFolder = async () => {
-    const dir = await open({ directory: true, title: "Folder of PDFs" });
-    if (typeof dir !== "string") return;
     try {
+      const dir = await open({ directory: true, title: "Folder of PDFs" });
+      if (typeof dir !== "string") return;
       const found = await api.batchListPdfs(dir, subfolders);
       if (!found.length) toast(`No PDFs in ${fileName(dir) || dir}${subfolders ? " or its subfolders" : ""}.`);
       add(found);
@@ -151,8 +162,12 @@ export function Batch() {
     }
   };
   const pickOut = async () => {
-    const dir = await open({ directory: true, title: "Save the results in" });
-    if (typeof dir === "string") set({ outDir: dir, where: "folder" });
+    try {
+      const dir = await open({ directory: true, title: "Save the results in" });
+      if (typeof dir === "string") set({ outDir: dir, where: "folder" });
+    } catch (e) {
+      toastError(e);
+    }
   };
 
   const anyStep = s.ocr || s.watermark || s.numbers || s.clean || s.compress || s.format !== "pdf" || s.protect;
@@ -166,23 +181,20 @@ export function Batch() {
 
   const run = async () => {
     const ctl = new AbortController();
-    stop.current = ctl;
-    setRunning(true);
-    setStates(files.map(() => ({ state: "waiting" })));
+    patchRun({ stop: ctl, states: files.map(() => ({ state: "waiting" })) });
     try {
       const r = await runBatch(
         files,
         toPlan(s, password, inputPassword),
         { dir: s.where === "folder" ? s.outDir : null, suffix: s.suffix },
-        (i, st) => setStates((old) => (old ? old.map((x, j) => (j === i ? st : x)) : old)),
+        (i, st) => patchRun({ states: runStore.get().states?.map((x, j) => (j === i ? st : x)) ?? null }),
         ctl.signal,
       );
       toast(ctl.signal.aborted ? `Stopped: ${plural(r.done, "file")} done.` : r.failed ? `${plural(r.done, "file")} done, ${r.failed} failed.` : `All ${plural(r.done, "file")} done.`);
     } catch (e) {
       toastError(e);
     } finally {
-      setRunning(false);
-      stop.current = null;
+      patchRun({ stop: null });
     }
   };
 
@@ -190,10 +202,10 @@ export function Batch() {
   const totals = states?.reduce((t, x) => (x.state === "done" ? { before: t.before + x.before, after: t.after + x.after } : t), { before: 0, after: 0 });
 
   return (
-    <div className="page wide batch-page">
+    <div className={over ? "page wide batch-page drop-over" : "page wide batch-page"}>
       <PageHeader title="Batch" subtitle="Run the same steps on many PDFs. Your originals stay as they are; each result is a new file.">
-        {running ? (
-          <button className="danger" onClick={() => stop.current?.abort()}>
+        {stop ? (
+          <button className="danger" disabled={stop.signal.aborted} onClick={() => stop.abort()}>
             Stop
           </button>
         ) : (
@@ -218,13 +230,13 @@ export function Batch() {
               <span>Include subfolders</span>
             </label>
             {files.length > 0 && !running && (
-              <button className="link" onClick={() => (setFiles([]), setStates(null))}>
+              <button className="link" onClick={() => patchRun({ files: [], states: null })}>
                 Clear all
               </button>
             )}
           </div>
           {files.length === 0 ? (
-            <p className="muted small">No files yet. Add PDFs one by one or a whole folder.</p>
+            <p className="muted small">No files yet. Add PDFs, a whole folder, or drop them here.</p>
           ) : (
             <ul className="batch-files">
               {files.map((f, i) => {
@@ -245,7 +257,7 @@ export function Batch() {
                     {st ? (
                       <span className={`batch-state ${st.state}`}>{STATE_LABEL[st.state]}</span>
                     ) : (
-                      <button className="icon" aria-label={`Remove ${fileName(f)}`} title="Remove" onClick={() => setFiles(files.filter((x) => x !== f))}>
+                      <button className="icon" aria-label={`Remove ${fileName(f)}`} title="Remove" onClick={() => patchRun({ files: files.filter((x) => x !== f) })}>
                         <CloseIcon size={12} />
                       </button>
                     )}
@@ -263,7 +275,7 @@ export function Batch() {
               <span className="muted small">
                 {totals.before > 0 && `${humanSize(totals.before)} in → ${humanSize(totals.after)} out`}
               </span>
-              {firstOutput && <button onClick={() => void api.revealFile(firstOutput)}>Show results</button>}
+              {firstOutput && <button onClick={() => void api.revealFile(firstOutput).catch(toastError)}>Show results</button>}
             </div>
           )}
         </section>
@@ -275,7 +287,7 @@ export function Batch() {
             <input type="checkbox" checked={s.ocr} onChange={(e) => set({ ocr: e.target.checked })} />
             <span>
               Recognise text (OCR)
-              <span className="muted small block">Makes scanned pages searchable; pages that already have text are left alone. English, offline.</span>
+              <span className="muted small block">Makes scanned pages searchable; pages that already have text are left alone. Offline, in {langs.length === 1 && langs[0] === "eng" ? "English" : "the languages chosen under Recognise text"}.</span>
             </span>
           </label>
           <label className="check-row">
@@ -313,11 +325,11 @@ export function Batch() {
                   </label>
                   <label className="field compact">
                     <span>Digits</span>
-                    <input type="number" min={1} max={10} value={s.batesDigits} onChange={(e) => set({ batesDigits: Number(e.target.value) || 6 })} />
+                    <NumberField min={1} max={10} value={s.batesDigits} onChange={(batesDigits) => set({ batesDigits })} />
                   </label>
                   <label className="field compact">
                     <span>Start at</span>
-                    <input type="number" min={0} value={s.batesStart} onChange={(e) => set({ batesStart: Number(e.target.value) || 0 })} />
+                    <NumberField min={0} max={999999999} value={s.batesStart} onChange={(batesStart) => set({ batesStart })} />
                   </label>
                   <span className="muted small">
                     First page: {s.batesPrefix}

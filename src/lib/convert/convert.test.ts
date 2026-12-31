@@ -1,5 +1,9 @@
+import { degrees, PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
 import { strFromU8, unzipSync } from "fflate";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { describe, expect, it } from "vitest";
+import type { PDFDocumentProxy } from "../pdfjs";
+import { toText } from "./fromPdf";
 import { asNumber, blocksToText, toBlocks, toLines, type TextBit } from "./layout";
 import { buildXlsx, colName, sheetNames } from "./xlsx";
 
@@ -84,5 +88,23 @@ describe("xlsx", () => {
     expect(s1).toContain('<c r="A2" t="inlineStr"><is><t xml:space="preserve">Fish &amp; &lt;chips&gt;</t></is></c>');
     expect(s1).toContain('<c r="B2"><v>3</v></c>');
     expect(strFromU8(files["xl/workbook.xml"])).toContain('<sheet name="Page 2" sheetId="2" r:id="rId2"/>');
+  });
+});
+
+describe("pages turned on their side", () => {
+  it("reads their text in order, whichever way it runs", async () => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (const angle of [0, 90, 180, 270]) {
+      const page = doc.addPage([400, 400]);
+      page.drawText("The first line of this page", { x: 40, y: 300, size: 12, font });
+      page.drawText("and the second line", { x: 40, y: 284, size: 12, font });
+      page.setRotation(degrees(angle));
+    }
+    const pdf = await getDocument({ data: await doc.save() }).promise;
+    const { text, emptyPages } = await toText(pdf as unknown as PDFDocumentProxy);
+    expect(emptyPages).toBe(0);
+    expect(text.match(/first line of this page\s+and the second line/g)).toHaveLength(4);
+    await pdf.loadingTask.destroy();
   });
 });

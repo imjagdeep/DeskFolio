@@ -3,13 +3,13 @@
 // page. Live preview; added to the open document (Undo takes it back).
 
 import { useState } from "react";
-import { PageHeader } from "../components/Common";
+import { NumberField, PageHeader } from "../components/Common";
 import { hexToRgb, LivePreview, PageScopePicker, scopePages, type PageScope } from "../components/PageTools";
 import { applyEdit, useDoc } from "../lib/doc";
 import { addOverlays, type FontName, type Overlay, type Spot } from "../lib/pdf/pagetools";
 import { toastError } from "../lib/store";
 import { back } from "../workspace/route";
-import { useView } from "../workspace/viewer";
+import { lastPage } from "../workspace/viewer";
 
 type Slot = "tl" | "tc" | "tr" | "bl" | "bc" | "br";
 const SLOTS: { id: Slot; label: string }[] = [
@@ -37,7 +37,6 @@ const FONTS: FontName[] = ["Helvetica", "Helvetica-Bold", "Times", "Times-Bold",
 
 export function HeaderFooter() {
   const doc = useDoc();
-  const view = useView();
   const [texts, setTexts] = useState<Record<Slot, string>>({ tl: "", tc: "", tr: "", bl: "", bc: "Page {page} of {pages}", br: "" });
   const [focus, setFocus] = useState<Slot>("bc");
   const [font, setFont] = useState<FontName>("Helvetica");
@@ -49,8 +48,9 @@ export function HeaderFooter() {
   const [scope, setScope] = useState<PageScope>({ kind: "all" });
   const [busy, setBusy] = useState(false);
   if (!doc) return null;
+  const current = Math.min(lastPage(doc.id), doc.pages);
 
-  const pages = scopePages(scope, view.page, doc.pages);
+  const pages = scopePages(scope, current, doc.pages);
   const usesBates = Object.values(texts).some((t) => t.includes("{bates}"));
   const overlays = (): Overlay[] =>
     SLOTS.filter((s) => texts[s.id].trim()).map((s) => ({
@@ -71,13 +71,13 @@ export function HeaderFooter() {
     if (!list.length) return doc.bytes;
     return addOverlays(doc.bytes, list, { pages, startAt, bates: usesBates ? bates : undefined, fileName: doc.name }, { password: doc.password });
   };
-  const previewPage = typeof pages === "string" || !pages.length ? view.page - 1 : pages.includes(view.page - 1) ? view.page - 1 : pages[0];
+  const previewPage = typeof pages === "string" || !pages.length ? current - 1 : pages.includes(current - 1) ? current - 1 : pages[0];
   const insert = (tok: string) => setTexts({ ...texts, [focus]: `${texts[focus]}${texts[focus] && !texts[focus].endsWith(" ") ? " " : ""}${tok}` });
 
   const apply = async () => {
     setBusy(true);
     try {
-      if (await applyEdit(await make(), usesBates ? "Bates numbers" : "Header and footer")) back();
+      if (await applyEdit(await make(), usesBates ? "Bates numbers" : "Header and footer", doc)) back();
     } catch (e) {
       toastError(e);
     } finally {
@@ -125,7 +125,7 @@ export function HeaderFooter() {
             </label>
             <label className="field">
               <span>Size</span>
-              <input type="number" min={5} max={48} value={size} onChange={(e) => setSize(Math.max(5, Math.min(48, Number(e.target.value) || 9)))} />
+              <NumberField min={5} max={48} value={size} onChange={setSize} />
             </label>
             <label className="field">
               <span>Colour</span>
@@ -133,11 +133,11 @@ export function HeaderFooter() {
             </label>
             <label className="field">
               <span>From edge (pt)</span>
-              <input type="number" min={4} max={144} value={margin} onChange={(e) => setMargin(Math.max(4, Math.min(144, Number(e.target.value) || 28)))} />
+              <NumberField min={4} max={144} value={margin} onChange={setMargin} />
             </label>
             <label className="field">
               <span>First number</span>
-              <input type="number" min={0} value={startAt} onChange={(e) => setStartAt(Math.max(0, Math.floor(Number(e.target.value) || 0)))} />
+              <NumberField min={0} max={999999} value={startAt} onChange={setStartAt} />
             </label>
           </div>
           {usesBates && (
@@ -148,11 +148,11 @@ export function HeaderFooter() {
               </label>
               <label className="field">
                 <span>Digits</span>
-                <input type="number" min={1} max={12} value={bates.digits} onChange={(e) => setBates({ ...bates, digits: Math.max(1, Math.min(12, Number(e.target.value) || 6)) })} />
+                <NumberField min={1} max={12} value={bates.digits} onChange={(digits) => setBates({ ...bates, digits })} />
               </label>
               <label className="field">
                 <span>Start at</span>
-                <input type="number" min={0} value={bates.start} onChange={(e) => setBates({ ...bates, start: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} />
+                <NumberField min={0} max={999999999} value={bates.start} onChange={(start) => setBates({ ...bates, start })} />
               </label>
             </div>
           )}

@@ -67,16 +67,14 @@ export async function findInDocument(doc: OpenDoc, query: string, kinds: Kind[])
   const out: Omit<RedactBox, "id">[] = [];
   // Character positions come from measuring the text in its font family on a canvas.
   const ctx = document.createElement("canvas").getContext("2d");
+  const measure = ctx
+    ? (t: string, run: { family: string }) => {
+        ctx.font = `40px ${run.family}`;
+        return ctx.measureText(t).width;
+      }
+    : undefined;
   for (let p = 1; p <= doc.pages; p++) {
-    for (const run of await runsOf(doc, p)) {
-      const measure = ctx
-        ? (t: string) => {
-            ctx.font = `40px ${run.family}`;
-            return ctx.measureText(t).width;
-          }
-        : undefined;
-      for (const h of findHits([run], query, kinds, measure)) out.push({ page: p - 1, rect: h.rect, label: h.text });
-    }
+    for (const h of findHits(await runsOf(doc, p), query, kinds, measure)) out.push({ page: p - 1, rect: h.rect, label: h.text });
   }
   return out;
 }
@@ -134,7 +132,7 @@ export async function applyRedactions(opts: { ocr: boolean; onStage?: (s: string
       closePdf(pdf);
     }
   }
-  if (await applyEdit(bytes, `Redacted ${boxes.length} area${boxes.length === 1 ? "" : "s"} on ${pages.length} page${pages.length === 1 ? "" : "s"}`, doc.id)) {
+  if (await applyEdit(bytes, `Redacted ${boxes.length} area${boxes.length === 1 ? "" : "s"} on ${pages.length} page${pages.length === 1 ? "" : "s"}`, doc)) {
     clearRedactions(doc.id);
     return pages.length;
   }

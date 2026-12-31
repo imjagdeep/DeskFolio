@@ -9,7 +9,7 @@ import { PasswordDialog, Toasts } from "./components/Common";
 import { PAGES } from "./workspace/pages";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { api } from "./lib/api";
-import { okToQuit, openPath, useDoc } from "./lib/doc";
+import { okToQuit, quitApp, openPath, useDoc } from "./lib/doc";
 import { refreshAppInfo, toast, toastError, useAppInfo, useAutoUpdate, useTheme } from "./lib/store";
 import { agreementsOnFocus, watchAgreements } from "./lib/sign/watch";
 import { checkAndDownload, dailyCheckDue } from "./lib/updates";
@@ -52,10 +52,10 @@ export default function App() {
     const unOpen = listen<string[]>("open-paths", async (e) => {
       for (const p of e.payload) await openPath(p);
     });
-    // Dropped onto the window: each PDF opens in a tab; the Merge page takes its own drops.
+    // Dropped onto the window: each PDF opens in a tab, unless the page takes drops itself (useFileDrop).
     const unDrop = getCurrentWebview().onDragDropEvent(async (e) => {
       if (e.payload.type !== "drop") return;
-      if (document.body.dataset.dropTarget === "merge") return;
+      if (document.body.dataset.dropTarget) return;
       const pdfs = e.payload.paths.filter((p) => p.toLowerCase().endsWith(".pdf"));
       if (!pdfs.length && e.payload.paths.length) toast("Drop a PDF file to open it.", true);
       for (const p of pdfs) await openPath(p);
@@ -115,7 +115,7 @@ export default function App() {
   return (
     <div className="app-frame">
       <div className="top-row">
-        <MenuBar appName="DeskFolio" menus={menus} onError={toastError} compact />
+        <MenuBar appName="DeskFolio" menus={menus} onError={toastError} quit={quitApp} compact />
         <TabStrip />
       </div>
       <div className="app app-workspace">

@@ -74,8 +74,26 @@ export interface OcrLangInfo {
   installed: boolean;
 }
 
+/** What the system says about a file, in words that help: "can't open a.pdf: No such file or directory (os error 2)". */
+function plainOsError(text: string): string {
+  const m = /^(.*?):? [^:]*\(os error (\d+)\)$/.exec(text);
+  if (!m) return text;
+  const code = Number(m[2]);
+  // The numbers mean different things on Windows; 2, 5, 13, 28, 32 and 112 don't clash.
+  const why: Record<number, string> = {
+    2: "It isn't there any more; it may have been moved, renamed or deleted.",
+    3: "The folder isn't there any more.",
+    5: "You don't have permission.",
+    13: "You don't have permission.",
+    28: "The disk is full.",
+    32: "It is open in another app; close it there and try again.",
+    112: "The disk is full.",
+  };
+  return why[code] ? `${m[1].charAt(0).toUpperCase()}${m[1].slice(1)}. ${why[code]}` : text;
+}
+
 export function errorText(e: unknown): string {
-  if (typeof e === "string") return e;
+  if (typeof e === "string") return plainOsError(e);
   // A slip in DeskFolio's own code ("x is not iterable") means nothing to the
   // person using it: say so plainly and keep the details for the console.
   if (e instanceof TypeError || e instanceof ReferenceError || e instanceof SyntaxError) {

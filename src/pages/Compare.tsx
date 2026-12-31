@@ -2,8 +2,8 @@
 // which words were added, removed or changed. Compares the text, not the
 // look; scans need OCR first.
 
-import { useState } from "react";
-import { Empty, PageHeader } from "../components/Common";
+import { useMemo, useState } from "react";
+import { Empty, PageHeader, useFileDrop } from "../components/Common";
 import { CompareIcon } from "../components/Icons";
 import { api } from "../lib/api";
 import { loadWithPassword, pickPdfs, useDoc } from "../lib/doc";
@@ -23,23 +23,27 @@ async function pageTexts(pdf: PDFDocumentProxy): Promise<string[]> {
 
 export function Compare() {
   const doc = useDoc();
-  const [other, setOther] = useState<{ name: string; diffs: PageDiff[] } | null>(null);
+  const [other, setOther] = useState<{ name: string; mine: string[]; theirs: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(true);
   const [olderIsOther, setOlderIsOther] = useState(true);
+  const diffs = useMemo<PageDiff[]>(
+    () => (!other ? [] : olderIsOther ? comparePages(other.theirs, other.mine) : comparePages(other.mine, other.theirs)),
+    [other, olderIsOther],
+  );
+  const over = useFileDrop(["pdf"], ([path]) => !busy && void use(path));
   if (!doc) return null;
 
-  const pick = async () => {
+  const pick = () => pickPdfs(false, "PDF to compare with").then(([path]) => (path ? use(path) : undefined)).catch(toastError);
+  const use = async (path: string) => {
     try {
-      const [path] = await pickPdfs(false, "PDF to compare with");
-      if (!path) return;
       setBusy(true);
       const bytes = await api.readFile(path);
       const loaded = await loadWithPassword(bytes, fileName(path));
       if (!loaded) return;
       try {
         const [mine, theirs] = await Promise.all([pageTexts(doc.pdf), pageTexts(loaded.pdf)]);
-        setOther({ name: fileName(path), diffs: olderIsOther ? comparePages(theirs, mine) : comparePages(mine, theirs) });
+        setOther({ name: fileName(path), mine, theirs });
       } finally {
         closePdf(loaded.pdf);
       }
@@ -50,22 +54,22 @@ export function Compare() {
     }
   };
 
-  const shown = other ? other.diffs.filter((d) => !onlyChanged || d.changes > 0) : [];
-  const changed = other ? other.diffs.filter((d) => d.changes > 0).length : 0;
+  const shown = diffs.filter((d) => !onlyChanged || d.changes > 0);
+  const changed = diffs.filter((d) => d.changes > 0).length;
   const oldName = olderIsOther ? (other?.name ?? "the other PDF") : doc.name;
   const newName = olderIsOther ? doc.name : (other?.name ?? "the other PDF");
 
   return (
-    <div className="page wide">
+    <div className={over ? "page wide drop-over" : "page wide"}>
       <PageHeader title="Compare" subtitle="What changed between two versions of a document, word by word.">
-        {other && <button onClick={() => void pick()}>Compare with another…</button>}
+        {other && <button disabled={busy} onClick={() => void pick()}>{busy ? "Reading…" : "Compare with another…"}</button>}
       </PageHeader>
       <label className="check-row">
-        <input type="checkbox" checked={olderIsOther} onChange={(e) => setOlderIsOther(e.target.checked)} disabled={!!other} />
+        <input type="checkbox" checked={olderIsOther} onChange={(e) => setOlderIsOther(e.target.checked)} />
         <span>The other PDF is the older version (changes are shown as edits made in {doc.name})</span>
       </label>
       {!other ? (
-        <Empty Icon={CompareIcon} title={`Compare ${doc.name} with…`} text="Choose the other version. Pages are compared in order: page 1 with page 1, and so on.">
+        <Empty Icon={CompareIcon} title={`Compare ${doc.name} with…`} text="Choose the other version, or drop it here. Pages are compared in order: page 1 with page 1, and so on.">
           <button className="primary" disabled={busy} onClick={() => void pick()}>
             {busy ? "Reading both files…" : "Choose a PDF…"}
           </button>
@@ -77,7 +81,7 @@ export function Compare() {
               <span className="diff-removed">Removed</span> from <strong>{oldName}</strong>, <span className="diff-added">added</span> in <strong>{newName}</strong>.
             </div>
             <div className="muted small">
-              {changed === 0 ? "The text is the same on every page." : `${changed} of ${other.diffs.length} page${other.diffs.length === 1 ? "" : "s"} changed.`} Layout, pictures and
+              {changed === 0 ? "The text is the same on every page." : `${changed} of ${diffs.length} page${diffs.length === 1 ? "" : "s"} changed.`} Layout, pictures and
               scanned pages without text are not compared.
             </div>
             <label className="check-row">

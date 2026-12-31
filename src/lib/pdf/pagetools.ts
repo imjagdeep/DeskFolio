@@ -4,7 +4,7 @@
 // inside its crop box), so a footer is at the bottom of what you read on any
 // page. Pure functions on bytes (no UI), tested in vitest.
 
-import { PDFArray, PDFDict, PDFHexString, PDFName, PDFNumber, PDFRef, StandardFonts, type PDFDocument, type PDFFont, type PDFPage } from "@cantoo/pdf-lib";
+import { PDFArray, PDFDict, PDFHexString, PDFString, PDFName, PDFNumber, PDFRef, StandardFonts, type PDFDocument, type PDFFont, type PDFPage } from "@cantoo/pdf-lib";
 import { load, saveDoc, type LoadOpts } from "./ops";
 import { unsupportedChars } from "./stamp";
 
@@ -80,9 +80,9 @@ export function fillTemplate(text: string, page: number, pages: number, opts: Ov
   return text
     .replace(/\{page\}/g, String(page))
     .replace(/\{pages\}/g, String(pages))
-    .replace(/\{bates\}/g, bates)
+    .replace(/\{bates\}/g, () => bates)
     .replace(/\{date\}/g, shortDate(opts.date ?? new Date()))
-    .replace(/\{file\}/g, opts.fileName ?? "");
+    .replace(/\{file\}/g, () => opts.fileName ?? "");
 }
 
 /** The page as seen: its visible box and rotation. */
@@ -291,8 +291,11 @@ export async function insertBlank(bytes: Uint8Array, at: number, count: number, 
   const doc = await load(bytes, opts);
   const total = doc.getPageCount();
   if (at < 0 || at > total) throw new Error("That position is outside the document.");
-  const ref = doc.getPage(Math.min(at, total - 1));
-  const { width, height } = ref.getSize();
+  // The page before it (the one it was added after), or the first page.
+  const ref = doc.getPage(Math.max(0, at - 1));
+  const size = ref.getSize();
+  // As the neighbour is seen: a page turned on its side gets a blank page on its side.
+  const [width, height] = ref.getRotation().angle % 180 ? [size.height, size.width] : [size.width, size.height];
   for (let i = 0; i < Math.max(1, Math.min(500, count)); i++) doc.insertPage(at + i, [width, height]);
   return saveDoc(doc);
 }
@@ -328,6 +331,18 @@ export interface Bookmark {
   /** 0-based page. */
   page: number;
   children: Bookmark[];
+  /** A web address instead of a page. */
+  url?: string;
+}
+
+/** So an address that is already encoded isn't encoded twice. */
+function decodeURISafe(url: string): string {
+  try {
+    return decodeURI(url);
+  } catch {
+    // A stray % in it: take it as it is.
+    return url;
+  }
 }
 
 /** Replace the document's bookmarks (outline) with `items`. */
@@ -344,7 +359,8 @@ export async function writeBookmarks(bytes: Uint8Array, items: Bookmark[], opts:
     let count = 0;
     list.forEach((b, i) => {
       const page = pages[Math.max(0, Math.min(pages.length - 1, b.page))];
-      const dict = ctx.obj({ Parent: parentRef, Dest: [page.ref, "XYZ", null, null, null] });
+      const dict = ctx.obj({ Parent: parentRef, ...(b.url ? {} : { Dest: [page.ref, "XYZ", null, null, null] }) });
+      if (b.url) dict.set(PDFName.of("A"), ctx.obj({ S: "URI", URI: PDFString.of(encodeURI(decodeURISafe(b.url))) }));
       dict.set(PDFName.of("Title"), PDFHexString.fromText(b.title || "Untitled"));
       if (i > 0) dict.set(PDFName.of("Prev"), refs[i - 1]);
       if (i < list.length - 1) dict.set(PDFName.of("Next"), refs[i + 1]);

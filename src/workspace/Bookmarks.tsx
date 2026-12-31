@@ -2,9 +2,9 @@
 // add (for the page on screen), rename, delete, reorder and nest bookmarks,
 // saved into the document (Undo takes it back).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDownIcon, ArrowUpIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon, TrashIcon } from "../components/Icons";
-import { applyEdit, type OpenDoc } from "../lib/doc";
+import { applyEdit, currentDoc, flushPending, type OpenDoc } from "../lib/doc";
 import { addAfter, flatten, indent, move, outdent, removeAt, rename, samePath, type Path } from "../lib/pdf/bookmarks";
 import { writeBookmarks, type Bookmark } from "../lib/pdf/pagetools";
 import type { PDFDocumentProxy } from "../lib/pdfjs";
@@ -28,26 +28,35 @@ async function readOutline(pdf: PDFDocumentProxy): Promise<Bookmark[]> {
     }
     return 0;
   };
-  const walk = async (items: { title: string; dest: unknown; items: unknown[] }[]): Promise<Bookmark[]> => {
+  const walk = async (items: { title: string; dest: unknown; items: unknown[]; url?: unknown }[]): Promise<Bookmark[]> => {
     const out: Bookmark[] = [];
     for (const it of items) {
       const kids = Array.isArray(it.items) ? it.items.filter(isItem) : [];
-      out.push({ title: it.title, page: await pageOf(it.dest), children: await walk(kids) });
+      out.push({ title: it.title, page: await pageOf(it.dest), children: await walk(kids), ...(typeof it.url === "string" ? { url: it.url } : {}) });
     }
     return out;
   };
   return walk((outline ?? []).filter(isItem));
 }
 
-function isItem(x: unknown): x is { title: string; dest: unknown; items: unknown[] } {
+function isItem(x: unknown): x is { title: string; dest: unknown; items: unknown[]; url?: unknown } {
   return !!x && typeof x === "object" && "title" in x && typeof x.title === "string" && "items" in x;
 }
+
+/** Changes not saved yet, by document: they survive switching tabs or panels. */
+const drafts = new Map<number, Bookmark[]>();
 
 export function Bookmarks({ doc }: { doc: OpenDoc }) {
   const view = useView();
   const [tree, setTree] = useState<Bookmark[] | null>(null);
   const [error, setError] = useState(false);
-  const [editing, setEditing] = useState<Bookmark[] | null>(null);
+  const [editing, setEditingState] = useState<Bookmark[] | null>(() => drafts.get(doc.id) ?? null);
+  const setEditing = (t: Bookmark[] | null) => {
+    if (t) drafts.set(doc.id, t);
+    else drafts.delete(doc.id);
+    setEditingState(t);
+  };
+  const cancelled = useRef(false);
   const [sel, setSel] = useState<Path | null>(null);
   const [renaming, setRenaming] = useState<Path | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,7 +64,7 @@ export function Bookmarks({ doc }: { doc: OpenDoc }) {
   useEffect(() => {
     let live = true;
     setTree(null);
-    setEditing(null);
+    setError(false);
     readOutline(doc.pdf)
       .then((t) => live && setTree(t))
       .catch(() => live && setError(true));
@@ -64,10 +73,11 @@ export function Bookmarks({ doc }: { doc: OpenDoc }) {
     };
   }, [doc.pdf]);
 
-  if (error) return <p className="side-note">The bookmarks in this PDF couldn't be read.</p>;
-  if (tree === null) return <p className="side-note">Reading bookmarks…</p>;
+  if (error && !editing) return <p className="side-note">The bookmarks in this PDF couldn't be read.</p>;
+  if (tree === null && !editing) return <p className="side-note">Reading bookmarks…</p>;
 
   if (!editing) {
+    if (!tree) return null;
     return (
       <div className="bookmarks">
         {tree.length ? (
@@ -106,7 +116,9 @@ export function Bookmarks({ doc }: { doc: OpenDoc }) {
   const save = async () => {
     setBusy(true);
     try {
-      if (await applyEdit(await writeBookmarks(doc.bytes, editing, { password: doc.password }), "Bookmarks")) setEditing(null);
+      await flushPending();
+      const d = currentDoc();
+      if (d?.id === doc.id && (await applyEdit(await writeBookmarks(d.bytes, editing, { password: d.password }), "Bookmarks", d))) setEditing(null);
     } catch (e) {
       toastError(e);
     } finally {
@@ -155,6 +167,18 @@ export function Bookmarks({ doc }: { doc: OpenDoc }) {
             style={{ paddingLeft: 6 + depth * 14 }}
             onClick={() => setSel(path)}
             onDoubleClick={() => setRenaming(path)}
+            tabIndex={0}
+            aria-current={samePath(sel, path)}
+            onFocus={(e) => e.target === e.currentTarget && setSel(path)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === "F2") setRenaming(path);
+              else if (e.key === "Delete" || e.key === "Backspace") {
+                setEditing(removeAt(editing, path));
+                setSel(null);
+              } else return;
+              e.preventDefault();
+            }}
           >
             {samePath(renaming, path) ? (
               <input
@@ -162,26 +186,37 @@ export function Bookmarks({ doc }: { doc: OpenDoc }) {
                 defaultValue={item.title}
                 aria-label="Bookmark name"
                 onBlur={(e) => {
-                  setEditing(rename(editing, path, e.target.value.trim() || item.title));
+                  if (!cancelled.current) setEditing(rename(editing, path, e.target.value.trim() || item.title));
+                  cancelled.current = false;
                   setRenaming(null);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") e.currentTarget.blur();
-                  if (e.key === "Escape") setRenaming(null);
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    cancelled.current = true;
+                    e.currentTarget.blur();
+                  }
                 }}
               />
             ) : (
               <>
                 <span className="ellipsis">{item.title}</span>
-                <button className="link small" title="Go to this page" onClick={() => goToPage(item.page + 1)}>
-                  p. {item.page + 1}
-                </button>
+                {item.url ? (
+                  <span className="muted small" title={item.url}>
+                    web
+                  </span>
+                ) : (
+                  <button className="link small" title="Go to this page" onClick={() => goToPage(item.page + 1)}>
+                    p. {item.page + 1}
+                  </button>
+                )}
               </>
             )}
           </div>
         ))}
       </div>
-      <p className="muted small bm-hint">Double-click to rename. New bookmarks point at the page on screen.</p>
+      <p className="muted small bm-hint">Double-click (or Enter) to rename. New bookmarks point at the page on screen.</p>
       <div className="bookmarks-foot">
         <button onClick={() => setEditing(null)}>Cancel</button>
         <button className="primary" disabled={busy} onClick={() => void save()}>
@@ -204,7 +239,7 @@ function OutlineNode({ item, depth }: { item: Bookmark; depth: number }) {
         ) : (
           <span className="outline-twisty" />
         )}
-        <button className="outline-title" onClick={() => goToPage(item.page + 1)} title={item.title}>
+        <button className="outline-title" onClick={() => !item.url && goToPage(item.page + 1)} title={item.url ? `${item.title}: ${item.url}` : item.title}>
           {item.title}
         </button>
       </div>

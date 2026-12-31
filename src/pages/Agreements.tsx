@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "../components/Common";
 import { refreshAccount, useAccount } from "../account/account";
-import { api } from "../lib/api";
+import { api, errorText } from "../lib/api";
 import { openPath, saveBytes } from "../lib/doc";
 import { alteredPage, keepTimestampService, keptPath, setKeepTimestampService, signedAgreementsDir, stampPath } from "../lib/sign/archive";
 import {
@@ -79,13 +79,20 @@ export function Agreements() {
   const [stampWith, setStampWith] = useState(keepTimestampService);
   const [services, setServices] = useState<[string, string][]>([]);
   const news = useAgreementNews();
-  const reload = useCallback(() => {
+  /** The list couldn't be read (offline?), and we have nothing to show. */
+  const [failed, setFailed] = useState("");
+  // `quiet`: the check every minute, which mustn't complain again and again.
+  const reload = useCallback((quiet = false) => {
     // Same call as the background check, so news shows here too.
     checkAgreements()
-      .then((l) => (l ? setList(l) : listRequests().then(setList)))
+      .then((l) => l ?? listRequests())
+      .then((l) => {
+        setList(l);
+        setFailed("");
+      })
       .catch((e: unknown) => {
-        toastError(e);
-        setList([]);
+        setFailed(errorText(e));
+        if (!quiet) toastError(e);
       });
   }, []);
   useEffect(() => {
@@ -107,13 +114,13 @@ export function Agreements() {
   };
   useEffect(() => {
     refreshAccount()
-      .then((s) => (s.signed_in ? reload() : setList([])))
-      .catch(() => setList([]));
+      .then((s) => (s.signed_in ? reload(true) : setList([])))
+      .catch((e: unknown) => setFailed(errorText(e)));
   }, [reload]);
   // While this page is open, follow it every minute.
   useEffect(() => {
     if (!account?.signed_in) return;
-    const t = window.setInterval(reload, 60_000);
+    const t = window.setInterval(() => reload(true), 60_000);
     return () => window.clearInterval(t);
   }, [account?.signed_in, reload]);
   // Opening a request you have news about counts as having seen it.
@@ -121,6 +128,7 @@ export function Agreements() {
     if (open && news.some((n) => n.id === open)) dismissNews(open);
   }, [open, news]);
 
+  if (!account && !failed) return null;
   if (!account?.signed_in) {
     return (
       <div className="page">
@@ -193,9 +201,16 @@ export function Agreements() {
         <button onClick={exportCsv} disabled={!list?.length} title="Every request shown, one row per person, for Excel">
           Export CSV…
         </button>
-        <button onClick={reload}>Refresh</button>
+        <button onClick={() => reload()}>Refresh</button>
       </PageHeader>
-      {list === null && <div className="card muted">Loading…</div>}
+      {list === null && !failed && <div className="card muted">Loading…</div>}
+      {list === null && failed && (
+        <div className="card">
+          <h2>Your requests couldn't be loaded</h2>
+          <p className="muted small">{failed}</p>
+          <button onClick={() => reload()}>Try again</button>
+        </div>
+      )}
       {list?.length === 0 && (
         <div className="card">
           <h2>Nothing sent yet</h2>
@@ -272,7 +287,7 @@ export function Agreements() {
               </span>
             </button>
             </div>
-            {open === r.id && <Detail req={r} onChange={reload} />}
+            {open === r.id && <Detail req={r} onChange={() => reload(true)} />}
           </div>
         ))}
       </div>
@@ -337,13 +352,20 @@ function Detail({ req, onChange }: { req: SignRequest; onChange: () => void }) {
   const kept = keptPath(req.id);
   const stamped = stampPath(req.id);
   const altered = alteredPage(req.id);
+  const [noHistory, setNoHistory] = useState(false);
   useEffect(() => {
+    let live = true;
     requestDetail(req.id)
       .then((d) => {
+        if (!live) return;
+        setNoHistory(false);
         setEvents(d.events);
         setIntact(d.auditIntact);
       })
-      .catch(toastError);
+      .catch(() => live && setNoHistory(true));
+    return () => {
+      live = false;
+    };
   }, [req]);
 
   const run = async (fn: () => Promise<void>) => {
@@ -456,7 +478,7 @@ function Detail({ req, onChange }: { req: SignRequest; onChange: () => void }) {
           </button>
         )}
       </div>
-      {req.status === "sent" && <Deadline req={req} onChange={onChange} />}
+      {req.status === "sent" && <Deadline key={`${req.expiresAt} ${req.reminderDays}`} req={req} onChange={onChange} />}
       {kept && (
         <p className="ag-kept small">
           <span>
@@ -484,7 +506,7 @@ function Detail({ req, onChange }: { req: SignRequest; onChange: () => void }) {
       <details className="ag-history">
         <summary>History{intact ? "" : " (record NOT intact)"}</summary>
         {events === null ? (
-          <p className="muted small">Loading…</p>
+          <p className="muted small">{noHistory ? "The history couldn't be loaded. Check your internet connection." : "Loading…"}</p>
         ) : (
           <ol>
             {events.map((e, i) => (

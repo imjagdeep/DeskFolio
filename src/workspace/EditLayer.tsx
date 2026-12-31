@@ -7,10 +7,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
-import { applyEdit, currentDoc, flushPending } from "../lib/doc";
+import { applyEdit, currentDoc, flushPending, type EditBase } from "../lib/doc";
 import { CantEdit, deleteImage, listImages, moveImage, replaceImage, replaceTextRun, type PageImage, type Run } from "../lib/pdf/editpage";
 import { addLink, removeLinksAt } from "../lib/pdf/markup";
 import { closePdf, loadPdf } from "../lib/pdfjs";
+import { asPdfImage } from "../lib/picture";
 import { toast, toastError } from "../lib/store";
 import { useMarkup } from "./markup";
 import { pageOf, toCssRect, toPdfPoint } from "./viewer";
@@ -32,6 +33,9 @@ async function pageRuns(pageIndex: number): Promise<(Run & { str: string })[]> {
     return [{ str: it.str, x: e, y: f, w: it.width, h: it.height || dd }];
   });
 }
+
+/** The keyboard goes to an image as it is picked (Delete, Escape). Stable, so it runs once. */
+const focusFirst = (el: HTMLElement | null) => el?.focus({ preventScroll: true });
 
 interface TextDraft {
   page: number;
@@ -131,7 +135,7 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
           const cur = currentDoc();
           if (!cur) return;
           const r = await removeLinksAt(cur.bytes, b.page, a[0], a[1]);
-          if (r.removed && (await applyEdit(r.bytes, "Removed a link"))) toast(`Removed ${r.removed} link${r.removed === 1 ? "" : "s"}.`);
+          if (r.removed && (await applyEdit(r.bytes, "Removed a link", cur))) toast(`Removed ${r.removed} link${r.removed === 1 ? "" : "s"}.`);
         } catch (err) {
           toastError(err);
         }
@@ -143,7 +147,7 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
       setLinkTo("");
       setLink({ page: b.page, el: b.el, rect, css });
     };
-    const onDown = (e: PointerEvent) => void down(e);
+    const onDown = (e: PointerEvent) => void down(e).catch(toastError);
     const onUp = () => void up();
     c.addEventListener("pointerdown", onDown, true);
     c.addEventListener("pointermove", move);
@@ -155,8 +159,8 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
     };
   }, [tool, container]);
 
-  const commit = async (bytes: Uint8Array, what: string) => {
-    if (await applyEdit(bytes, what)) {
+  const commit = async (bytes: Uint8Array, what: string, base: EditBase) => {
+    if (await applyEdit(bytes, what, base)) {
       setText(null);
       setImg(null);
       setLink(null);
@@ -184,7 +188,7 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
       } finally {
         closePdf(pdf);
       }
-      await commit(out.bytes, value ? `Edited text "${value.slice(0, 30)}"` : "Deleted a line of text");
+      await commit(out.bytes, value ? `Edited text "${value.slice(0, 30)}"` : "Deleted a line of text", d);
     } catch (e) {
       toastError(e);
     } finally {
@@ -199,22 +203,23 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
     e.stopPropagation();
     const start = [e.clientX, e.clientY];
     const [, , w, h] = img.css;
+    let last: { dx: number; dy: number; scale: number } | null = null;
     const moveFn = (ev: PointerEvent) => {
       const dx = ev.clientX - start[0];
       const dy = ev.clientY - start[1];
-      if (mode === "move") setDrag({ dx, dy, scale: 1 });
-      else setDrag({ dx: 0, dy: 0, scale: Math.max(0.1, Math.min(8, (w + dx * 2) / w, (h + dy * 2) / h)) });
+      last = mode === "move" ? { dx, dy, scale: 1 } : { dx: 0, dy: 0, scale: Math.max(0.1, Math.min(8, Math.max((w + dx * 2) / w, (h + dy * 2) / h))) };
+      setDrag(last);
     };
-    const upFn = async () => {
+    const upFn = () => {
       window.removeEventListener("pointermove", moveFn);
       window.removeEventListener("pointerup", upFn);
-      setDrag((cur) => {
-        if (cur && (Math.abs(cur.dx) > 1 || Math.abs(cur.dy) > 1 || Math.abs(cur.scale - 1) > 0.01)) void applyImageMove(cur);
-        return cur;
-      });
+      window.removeEventListener("pointercancel", upFn);
+      if (last && (Math.abs(last.dx) > 1 || Math.abs(last.dy) > 1 || Math.abs(last.scale - 1) > 0.01)) void applyImageMove(last);
+      else setDrag(null);
     };
     window.addEventListener("pointermove", moveFn);
     window.addEventListener("pointerup", upFn);
+    window.addEventListener("pointercancel", upFn);
   };
   const applyImageMove = async (m: { dx: number; dy: number; scale: number }) => {
     if (!img) return;
@@ -226,7 +231,7 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
       await flushPending();
       const d = currentDoc();
       if (!d) return;
-      await commit(await moveImage(d.bytes, img.page, img.img.index, b[0] - a[0], b[1] - a[1], m.scale), m.scale !== 1 ? "Resized an image" : "Moved an image");
+      await commit(await moveImage(d.bytes, img.page, img.img.index, b[0] - a[0], b[1] - a[1], m.scale), m.scale !== 1 ? "Resized an image" : "Moved an image", d);
     } catch (e) {
       toastError(e);
     } finally {
@@ -239,11 +244,11 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
       await flushPending();
       const d = currentDoc();
       if (!d) return;
-      if (what === "delete") return void (await commit(await deleteImage(d.bytes, img.page, img.img.index), "Deleted an image"));
+      if (what === "delete") return void (await commit(await deleteImage(d.bytes, img.page, img.img.index), "Deleted an image", d));
       const path = await open({ title: "Replace with", filters: [{ name: "Picture", extensions: ["png", "jpg", "jpeg"] }] });
       if (typeof path !== "string") return;
-      const pic = await api.readFile(path);
-      await commit(await replaceImage(d.bytes, img.page, img.img.index, pic, /\.png$/i.test(path) ? "image/png" : "image/jpeg"), "Replaced an image");
+      const pic = await asPdfImage(await api.readFile(path), path);
+      await commit(await replaceImage(d.bytes, img.page, img.img.index, pic.bytes, pic.type), "Replaced an image", d);
     } catch (e) {
       toastError(e);
     }
@@ -259,7 +264,7 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
       const d = currentDoc();
       if (!d) return;
       const target = pageNo ? { page: Number(pageNo[1]) - 1 } : { url: t };
-      await commit(await addLink(d.bytes, link.page, link.rect, target), pageNo ? `Link to page ${pageNo[1]}` : "Web link");
+      await commit(await addLink(d.bytes, link.page, link.rect, target), pageNo ? `Link to page ${pageNo[1]}` : "Web link", d);
     } catch (e) {
       toastError(e);
     }
@@ -300,6 +305,14 @@ export function EditLayer({ container }: { container: React.RefObject<HTMLDivEle
               top: img.css[1] + (drag?.dy ?? 0) - (img.css[3] * ((drag?.scale ?? 1) - 1)) / 2,
               width: img.css[2] * (drag?.scale ?? 1),
               height: img.css[3] * (drag?.scale ?? 1),
+            }}
+            tabIndex={0}
+            ref={focusFirst}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setImg(null);
+              else if ((e.key === "Delete" || e.key === "Backspace") && e.target === e.currentTarget) void imageAction("delete");
+              else return;
+              e.stopPropagation();
             }}
             onPointerDown={imgPointer("move")}
             title="Drag to move"

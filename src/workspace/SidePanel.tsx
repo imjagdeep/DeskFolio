@@ -49,7 +49,7 @@ export function SidePanel({ doc }: { doc: OpenDoc }) {
             </button>
           </header>
           {panel === "pages" && <Thumbs doc={doc} />}
-          {panel === "outline" && <Bookmarks doc={doc} />}
+          {panel === "outline" && <Bookmarks key={doc.id} doc={doc} />}
           {panel === "comments" && <Comments doc={doc} />}
           {panel === "search" && <Search doc={doc} />}
           {panel === "redact" && <RedactPanel doc={doc} />}
@@ -139,18 +139,28 @@ function Search({ doc }: { doc: OpenDoc }) {
   const [whole, setWhole] = useState(false);
   const [pagesHit, setPagesHit] = useState<{ page: number; text: string; count: number }[] | null>(null);
   const textCache = useRef(new Map<number, string>());
+  const runRef = useRef<(q: string) => Promise<void>>(async () => undefined);
 
   useEffect(() => {
     textCache.current = new Map();
     setPagesHit(null);
+    // Another document, or a new version of it: look again.
+    const t = window.setTimeout(() => void runRef.current(queryRef.current), 300);
+    return () => window.clearTimeout(t);
   }, [doc.pdf]);
+  const queryRef = useRef(query);
+  queryRef.current = query;
   // Leaving the panel clears the highlights.
   useEffect(() => () => closeFind(), []);
 
+  // Only the newest search may show its results.
+  const turn = useRef(0);
   const run = async (q: string) => {
+    const mine = ++turn.current;
     find(q, false, false, { caseSensitive: matchCase, wholeWord: whole });
     if (!q.trim()) return setPagesHit(null);
-    const needle = matchCase ? q : q.toLowerCase();
+    const word = q.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const re = new RegExp(whole ? `(?<![\\p{L}\\p{N}_])${word}(?![\\p{L}\\p{N}_])` : word, matchCase ? "gu" : "giu");
     const out: { page: number; text: string; count: number }[] = [];
     for (let i = 1; i <= doc.pages; i++) {
       let t = textCache.current.get(i);
@@ -166,22 +176,17 @@ function Search({ doc }: { doc: OpenDoc }) {
         }
         textCache.current.set(i, t);
       }
-      const hay = matchCase ? t : t.toLowerCase();
-      let at = hay.indexOf(needle);
-      if (at < 0) continue;
-      const first = at;
-      let count = 0;
-      while (at >= 0) {
-        count++;
-        at = hay.indexOf(needle, at + needle.length);
-      }
-      out.push({ page: i, count, text: `${first > 40 ? "…" : ""}${t.slice(Math.max(0, first - 40), first + q.length + 70)}…` });
+      if (mine !== turn.current) return;
+      const hits = [...t.matchAll(re)];
+      if (!hits.length) continue;
+      const first = hits[0].index;
+      const end = first + hits[0][0].length + 70;
+      out.push({ page: i, count: hits.length, text: `${first > 40 ? "…" : ""}${t.slice(Math.max(0, first - 40), end)}${end < t.length ? "…" : ""}` });
     }
     setPagesHit(out);
   };
 
   // Search as you type (a moment after the last key), and again when an option changes.
-  const runRef = useRef(run);
   runRef.current = run;
   useEffect(() => {
     const t = window.setTimeout(() => void runRef.current(query), 300);
@@ -200,7 +205,13 @@ function Search({ doc }: { doc: OpenDoc }) {
         }}
       >
         <SearchIcon size={14} />
-        <input value={query} placeholder="Find in document" aria-label="Find in document" onChange={(e) => setQuery(e.target.value)} />
+        <input value={query} placeholder="Find in document" aria-label="Find in document" onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || !e.shiftKey) return;
+            e.preventDefault();
+            if (f.total) find(query, true, true, { caseSensitive: matchCase, wholeWord: whole });
+          }}
+        />
         <button type="button" className="icon" title="Previous (Shift+Enter)" aria-label="Previous match" disabled={!f.total} onClick={() => find(query, true, true, { caseSensitive: matchCase, wholeWord: whole })}>
           <ArrowUpIcon size={14} />
         </button>

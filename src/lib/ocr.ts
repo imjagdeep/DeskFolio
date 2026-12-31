@@ -79,6 +79,7 @@ export async function ocrPdf(
   // Which pages need reading.
   const todo: number[] = [];
   for (let p = 1; p <= total; p++) {
+    if (opts.signal?.aborted) throw new Error("OCR stopped.");
     if (!opts.onlyWithoutText || (await readPage(pdf, p)).chars < 20) todo.push(p);
   }
   if (!todo.length) return { bytes, read: 0, skipped: total, words: 0 };
@@ -128,6 +129,7 @@ export async function ocrPdf(
               : { x: box.x, y: box.y };
       page.drawPage(embedded, { ...at, width: shownW, height: shownH, rotate: degrees(rot) });
     }
+    if (opts.signal?.aborted) throw new Error("OCR stopped.");
     opts.onProgress?.(todo.length, todo.length, "reading");
     return { bytes: await saveDoc(out), read: todo.length, skipped: total - todo.length, words };
   } finally {
