@@ -174,7 +174,8 @@
   body.printing > *:not(#print-root) { display: none !important; }
   body.printing #print-root { display: block; }
   body.printing { background: #fff; }
-  .print-page { display: block; width: 100%; height: auto; break-after: page; page-break-after: always; }
+  /* One sheet each: a page as tall as the paper would spill onto a second one. */
+  .print-page { display: block; width: 100%; height: auto; max-height: 99vh; object-fit: contain; break-after: page; page-break-after: always; }
   .print-page:last-child { break-after: auto; page-break-after: auto; }
 }
 

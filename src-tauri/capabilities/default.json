@@ -19,6 +19,7 @@
     "core:window:allow-destroy",
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen",
-    "core:webview:allow-set-webview-zoom"
+    "core:webview:allow-set-webview-zoom",
+    "core:webview:allow-print"
   ]
 }
